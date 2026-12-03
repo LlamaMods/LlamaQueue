@@ -399,24 +399,113 @@ class ChatHub:
         return token, refresh_token, expires_at
 
     async def _subscribe_twitch_eventsub(self, headers, session_id, broadcaster_id):
+        """Subscribe independently to supported channel EventSub events.
+
+        Twitch validates every subscription separately. A missing scope or an
+        event unavailable to this broadcaster must not prevent other events
+        from being subscribed. The registry intentionally uses WebSocket
+        transport so all events share the existing connection.
+        """
         subscriptions = [
-            ("channel.chat.message", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
-            ("channel.chat.message_delete", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
-            ("channel.chat.notification", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
-            ("channel.cheer", {"broadcaster_user_id": broadcaster_id}),
+            # Chat and AutoMod
+            ("channel.chat.message", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.chat.message_delete", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.chat.notification", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.chat.clear", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.chat.clear_user_messages", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.chat_settings.update", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.chat.user_message_hold", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.chat.user_message_update", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.shared_chat.begin", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.shared_chat.update", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.shared_chat.end", "1", {"broadcaster_user_id": broadcaster_id}),
+            # Community and monetization
+            ("channel.follow", "2", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.cheer", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.raid", "1", {"to_broadcaster_user_id": broadcaster_id}),
+            ("channel.subscribe", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.subscription.end", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.subscription.gift", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.subscription.message", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.bits.use", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.power_up", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.ad_break.begin", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.shoutout.create", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.shoutout.receive", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.vip.add", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.vip.remove", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.update", "2", {"broadcaster_user_id": broadcaster_id}),
+            ("stream.online", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("stream.offline", "1", {"broadcaster_user_id": broadcaster_id}),
+            # Moderation and safety events (read-only subscriptions)
+            ("channel.ban", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.unban", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.moderator.add", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.moderator.remove", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.moderate", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.moderate", "2", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.unban_request.create", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.unban_request.resolve", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.suspicious_user.message", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.suspicious_user.update", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.warning.send", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.warning.acknowledge", "1", {"broadcaster_user_id": broadcaster_id, "user_id": broadcaster_id}),
+            ("channel.shield_mode.begin", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            ("channel.shield_mode.end", "1", {"broadcaster_user_id": broadcaster_id, "moderator_user_id": broadcaster_id}),
+            # Channel Points, polls, predictions, goals and Hype Train
+            ("channel.channel_points_automatic_reward_redemption.add", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.channel_points_automatic_reward_redemption.add", "2", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.channel_points_custom_reward_redemption.add", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.channel_points_custom_reward_redemption.update", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.channel_points_custom_reward.add", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.channel_points_custom_reward.remove", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.channel_points_custom_reward.update", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.poll.begin", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.poll.progress", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.poll.end", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.prediction.begin", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.prediction.progress", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.prediction.lock", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.prediction.end", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.goal.begin", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.goal.progress", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.goal.end", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.hype_train.begin", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.hype_train.progress", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.hype_train.end", "1", {"broadcaster_user_id": broadcaster_id}),
+            # Charity and Guest Star
+            ("channel.charity_campaign.start", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.charity_campaign.progress", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.charity_campaign.stop", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.charity_campaign.donate", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.guest_star_session.begin", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.guest_star_session.end", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.guest_star_guest.update", "1", {"broadcaster_user_id": broadcaster_id}),
+            ("channel.guest_star_settings.update", "1", {"broadcaster_user_id": broadcaster_id}),
         ]
-        for event_type, condition in subscriptions:
+        succeeded = 0
+        failed = []
+        for event_type, version, condition in subscriptions:
             body = {
-                "type": event_type, "version": "1", "condition": condition,
+                "type": event_type, "version": version, "condition": condition,
                 "transport": {"method": "websocket", "session_id": session_id},
             }
-            response = await asyncio.to_thread(
-                requests.post, "https://api.twitch.tv/helix/eventsub/subscriptions",
-                headers=headers, json=body, timeout=20
-            )
-            if response.status_code not in (200, 202, 409):
-                logger.warning("Twitch EventSub %s subscription unavailable (%s): %s",
-                               event_type, response.status_code, response.text[:250])
+            try:
+                response = await asyncio.to_thread(
+                    requests.post, "https://api.twitch.tv/helix/eventsub/subscriptions",
+                    headers=headers, json=body, timeout=20
+                )
+                if response.status_code in (200, 202, 409):
+                    succeeded += 1
+                else:
+                    failed.append(event_type + " v" + version)
+                    logger.warning("Twitch EventSub %s v%s unavailable (%s): %s",
+                                   event_type, version, response.status_code, response.text[:180])
+            except Exception as exc:
+                failed.append(event_type + " v" + version)
+                logger.warning("Twitch EventSub %s v%s request failed: %s", event_type, version, str(exc)[:180])
+        logger.info("Twitch EventSub registration finished for user %s: %s accepted, %s unavailable",
+                    broadcaster_id, succeeded, len(failed))
 
     @staticmethod
     def _tenure_badge(months):
@@ -558,6 +647,7 @@ class ChatHub:
                                 "power_up": ("POWER UP", "power_up"),
                                 "gigantified_emote": ("GIGANTIFIED EMOTE", "gigantified_emote"),
                                 "message_effect": ("MESSAGE EFFECT", "message_effect"),
+                                "watch_streak": ("WATCH STREAK", "watch_streak"),
                             }
                             if notice in notice_map:
                                 title, event_kind = notice_map[notice]
@@ -603,9 +693,12 @@ class ChatHub:
                                 amount = detail_source.get("amount") or detail_source.get("amount_value")
                                 currency = detail_source.get("currency") or detail_source.get("currency_code")
                                 details.append(f"Donated {amount} {currency or ''}".strip() if amount else "Made a charity donation")
+                            elif notice == "watch_streak":
+                                streak = detail_source.get("streak_count")
+                                details.append(f"{streak} day watch streak" if streak is not None else "Watch streak")
                             else:
                                 detail_keys = (
-                                    "cumulative_months", "streak_months", "duration_months", "total",
+                                    "cumulative_months", "streak_months", "streak_count", "duration_months", "total",
                                     "recipient_user_name", "recipient_user_login", "bits", "viewer_count",
                                     "amount", "currency", "amount_value", "currency_code", "message",
                                     "emote", "power_up_type", "shared_chat_session_id",
@@ -639,6 +732,41 @@ class ChatHub:
                                 "event": True, "event_type": "cheer", "event_title": "CHEER",
                                 "event_detail": f"{bits:,} Bits", "bits": bits,
                                 "badges": [], "badge_items": [],
+                            })
+                            continue
+                        # Generic event fallback: every subscribed Twitch event remains
+                        # visible even when it has no dedicated presentation handler yet.
+                        # Specialized chat messages continue through the existing path below.
+                        if subscription_type != "channel.chat.message":
+                            readable_type = str(subscription_type or "twitch.event").replace(".", " ").replace("_", " ").title()
+                            title = readable_type.upper()
+                            preferred_names = ("user_name", "user_login", "from_broadcaster_user_name",
+                                               "to_broadcaster_user_name", "broadcaster_user_name",
+                                               "moderator_user_name", "viewer_user_name", "gifter_user_name",
+                                               "recipient_user_name", "redeemer_user_name", "user_display_name")
+                            actor = next((event.get(key) for key in preferred_names if event.get(key)), None)
+                            details = []
+                            for key, value in event.items():
+                                if key in {"id", "broadcaster_user_id", "broadcaster_id", "user_id", "moderator_user_id", "moderator_id", "message", "user_name", "user_login"}:
+                                    continue
+                                if value in (None, "", [], {}) or isinstance(value, (dict, list)):
+                                    continue
+                                label = key.replace("_", " ").strip().title()
+                                details.append(f"{label}: {value}")
+                            event_detail = " · ".join(details[:8]) or readable_type
+                            event_id = packet.get("metadata", {}).get("message_id") or event.get("id") or f"twitch-event-{datetime.now(timezone.utc).timestamp()}"
+                            event_message = event.get("message")
+                            if isinstance(event_message, dict):
+                                event_message = event_message.get("text")
+                            if isinstance(event_message, str) and event_message.strip():
+                                event_detail = f"{event_detail} · {event_message.strip()}"
+                            await self.publish_system(user_id, {
+                                "id": str(event_id), "platform": "twitch",
+                                "username": actor or "Twitch", "user_id": event.get("user_id") or event.get("chatter_user_id"),
+                                "text": event_detail, "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "event": True, "event_type": str(subscription_type or "twitch_event"),
+                                "event_title": title, "event_detail": event_detail,
+                                "moderator": False, "badges": [], "badge_items": [],
                             })
                             continue
                         message = event.get("message", {})
