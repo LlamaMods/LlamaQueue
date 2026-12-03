@@ -141,7 +141,7 @@ async def connect_google_chat(request: Request):
     request.session["chat_connect_platform"] = "youtube"
     return await google_oauth.google.authorize_redirect(
         request, request.url_for("auth_callback"), prompt="consent", access_type="offline",
-        scope="openid email profile https://www.googleapis.com/auth/youtube.force-ssl"
+        scope="user:read:email user:read:chat user:write:chat channel:read:subscriptions bits:read channel:moderate moderation:read channel:read:ads channel:read:charity channel:read:goals channel:read:hype_train channel:read:polls channel:read:predictions channel:read:redemptions channel:read:guest_star moderator:read:guest_star moderator:read:followers moderator:read:chatters moderator:read:chat_settings moderator:read:moderators moderator:read:vips moderator:read:banned_users moderator:read:unban_requests moderator:read:suspicious_users moderator:read:shield_mode moderator:read:warnings moderator:read:shoutouts moderator:read:blocked_terms moderator:read:chat_messages moderator:manage:chat_messages moderator:manage:banned_users moderator:manage:unban_requests moderator:manage:blocked_terms moderator:manage:chat_settings moderator:manage:warnings moderator:manage:shield_mode moderator:manage:shoutouts moderator:manage:suspicious_users"
     )
 
 
