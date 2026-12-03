@@ -190,7 +190,7 @@ async def connect_twitch_chat(request: Request):
     request.session["chat_connect_platform"] = "twitch"
     return await twitch_oauth.twitch.authorize_redirect(
         request, request.url_for("twitch_callback"),
-        scope="user:read:email user:read:chat user:write:chat moderator:manage:chat_messages moderator:manage:banned_users channel:read:subscriptions bits:read"
+        scope="user:read:email user:read:chat user:write:chat channel:bot channel:read:subscriptions bits:read channel:moderate moderation:read channel:read:ads channel:read:charity channel:read:goals channel:read:hype_train channel:read:polls channel:read:predictions channel:read:redemptions channel:read:vips channel:read:guest_star moderator:read:guest_star moderator:read:followers moderator:read:chat_settings moderator:read:moderators moderator:read:banned_users moderator:read:unban_requests moderator:read:suspicious_users moderator:read:shield_mode moderator:read:warnings moderator:read:shoutouts moderator:read:blocked_terms moderator:read:chat_messages moderator:manage:chat_messages moderator:manage:banned_users moderator:manage:unban_requests moderator:manage:blocked_terms moderator:manage:chat_settings moderator:manage:warnings moderator:manage:shield_mode moderator:manage:shoutouts moderator:manage:suspicious_users"
     )
 
 
