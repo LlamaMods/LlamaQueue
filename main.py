@@ -146,7 +146,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 async def require_current_legal_acceptance(request: Request, call_next):
     path = request.url.path
     public_exact = {
-        "/", "/privacy", "/terms", "/data-deletion",
+        "/", "/contact", "/privacy", "/terms", "/data-deletion",
         "/legal/consent", "/legal/accept", "/auth/login/google",
         "/auth/login/twitch", "/auth/login/nightbot", "/auth/callback/google",
         "/auth/twitch/callback", "/auth/nightbot/callback", "/auth/logout",
@@ -324,6 +324,11 @@ def _legal_template(request: Request, name: str, **context):
     )
 
 
+@app.get("/contact", response_class=HTMLResponse)
+def contact_page(request: Request):
+    return _legal_template(request, "contact.html", title="Contact · LlamaQueue")
+
+
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_policy(request: Request):
     return _legal_template(request, "legal/privacy.html", title="Privacy Policy · LlamaQueue")
@@ -433,7 +438,7 @@ async def delete_account(
         db.rollback()
         logger.exception("Account deletion failed")
         return _legal_template(request, "legal/data_deletion.html", title="Data Deletion · LlamaQueue",
-                               current_user=user, csrf_token=expected, error="Deletion could not be completed. Please contact Rjmortii@gmail.com.")
+                               current_user=user, csrf_token=expected, error="Deletion could not be completed. Please use the Contact page for assistance.")
     finally:
         db.close()
     request.session.clear()
