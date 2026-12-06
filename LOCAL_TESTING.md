@@ -29,3 +29,8 @@
 ## Appearance options
 
 Theme (transparent/dark/light), font family, font size, background color and opacity, message text and username colors, Twitch and YouTube accent colors, message count, spacing, corner radius, platform icons, timestamps, usernames, and available badges. Settings are saved per account and shared by the dashboard and OBS overlay.
+
+
+### Local HTTP session cookies
+
+Production defaults to secure session cookies (`SESSION_HTTPS_ONLY=true`). If you run the app directly over plain HTTP on localhost, set `SESSION_HTTPS_ONLY=false` in your local environment only. Do not disable secure cookies on the public HTTPS deployment.

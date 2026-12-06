@@ -2,6 +2,8 @@ import os
 import json
 import secrets
 import asyncio
+import hashlib
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -9,12 +11,12 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from auth.dependencies import get_current_user
-from chat.models import ChatConnection, ChatOverlayToken, ChatAppearance, ChatIdentity, ChatResumeCursor
+from chat.models import ChatConnection, ChatOverlayToken, ChatAppearance, ChatIdentity, ChatResumeCursor, YouTubeDataLifecycle
 from chat.runtime import chat_hub
-from chat.security import decrypt_token
+from chat.security import decrypt_token, encrypt_token
 from auth.google import oauth as google_oauth
 from auth.twitch import oauth as twitch_oauth
-from database.models import CreatorSettings, UserAppearance, LegalAcceptance
+from database.models import CreatorSettings, UserAppearance, LegalAcceptance, User
 from database.session import SessionLocal
 from services.oauth_revocation import revoke_oauth_token
 from legal_policy import PRIVACY_POLICY_VERSION, TERMS_VERSION
@@ -60,11 +62,53 @@ def _appearance(db: Session, user_id: int) -> dict:
 def _overlay_token(db: Session, user_id: int) -> str:
     row = db.query(ChatOverlayToken).filter_by(user_id=user_id).first()
     if row:
-        return row.token
-    token = secrets.token_urlsafe(32)
-    db.add(ChatOverlayToken(user_id=user_id, token=token))
+        try:
+            token = decrypt_token(row.token)
+        except Exception:
+            # One-time migration from the previous plaintext token format.
+            # A Fernet-looking value that cannot decrypt indicates a changed
+            # SESSION_SECRET, not a legacy plaintext token.
+            if row.token.startswith("gAAAAA"):
+                raise RuntimeError("Unable to decrypt the OBS overlay token. Check SESSION_SECRET.")
+            token = row.token
+            row.token = encrypt_token(token)
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        if row.token_hash != digest:
+            row.token_hash = digest
+        db.commit()
+        return token
+    token = secrets.token_urlsafe(24)
+    db.add(ChatOverlayToken(
+        user_id=user_id,
+        token=encrypt_token(token),
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+    ))
     db.commit()
     return token
+
+
+def _find_overlay_token(db: Session, token: str):
+    """Look up a bearer URL by digest; lazily migrate legacy plaintext rows."""
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    row = db.query(ChatOverlayToken).filter_by(token_hash=digest).first()
+    if row is not None:
+        return row
+    # Compatibility path for rows created before token_hash existed.
+    for candidate in db.query(ChatOverlayToken).filter(
+        ChatOverlayToken.token_hash.is_(None)
+    ).all():
+        try:
+            stored = decrypt_token(candidate.token)
+        except Exception:
+            if candidate.token.startswith("gAAAAA"):
+                continue
+            stored = candidate.token
+        if secrets.compare_digest(stored, token):
+            candidate.token = encrypt_token(token)
+            candidate.token_hash = digest
+            db.commit()
+            return candidate
+    return None
 
 
 
@@ -139,9 +183,9 @@ async def connect_google_chat(request: Request):
         return RedirectResponse("/chat?error=google_config", status_code=303)
     # Reuse the already-registered Google callback. No new redirect URI is needed.
     request.session["chat_connect_platform"] = "youtube"
+    # Reauthorize with the same required Google + YouTube scopes used at login.
     return await google_oauth.google.authorize_redirect(
-        request, request.url_for("auth_callback"), prompt="consent", access_type="offline",
-        scope="user:read:email user:read:chat user:write:chat channel:read:subscriptions bits:read channel:moderate moderation:read channel:read:ads channel:read:charity channel:read:goals channel:read:hype_train channel:read:polls channel:read:predictions channel:read:redemptions channel:read:guest_star moderator:read:guest_star moderator:read:followers moderator:read:chatters moderator:read:chat_settings moderator:read:moderators moderator:read:vips moderator:read:banned_users moderator:read:unban_requests moderator:read:suspicious_users moderator:read:shield_mode moderator:read:warnings moderator:read:shoutouts moderator:read:blocked_terms moderator:read:chat_messages moderator:manage:chat_messages moderator:manage:banned_users moderator:manage:unban_requests moderator:manage:blocked_terms moderator:manage:chat_settings moderator:manage:warnings moderator:manage:shield_mode moderator:manage:shoutouts moderator:manage:suspicious_users"
+        request, request.url_for("auth_callback"), prompt="consent", access_type="offline"
     )
 
 
@@ -171,7 +215,7 @@ async def youtube_backup_connect(request: Request):
         db.close()
 
     await chat_hub.start_for_user(user.id)
-    chat_hub.request_youtube_backup_connect(channel_id)
+    chat_hub.request_youtube_backup_connect(user.id)
     return JSONResponse({
         "ok": True,
         "message": "Backup check queued. Automatic live detection remains active.",
@@ -201,8 +245,8 @@ async def disconnect_chat(request: Request, platform: str):
         return RedirectResponse("/", status_code=303)
     if platform not in ("twitch", "youtube"):
         return JSONResponse({"error": "Unknown platform"}, status_code=400)
-    # Stop the runtime worker while its connection row is still available.
-    # YouTube workers are shared per channel, so this removes only this user.
+    # Stop this account's worker and clear its transient platform chat data
+    # before deleting the credentials and identity records.
     await chat_hub.stop_for_user_platform(user.id, platform)
 
     db = SessionLocal()
@@ -223,6 +267,13 @@ async def disconnect_chat(request: Request, platform: str):
         db.query(ChatIdentity).filter_by(user_id=user.id, platform=platform).delete(synchronize_session=False)
         if platform == "youtube":
             db.query(ChatResumeCursor).filter_by(user_id=user.id).delete(synchronize_session=False)
+            db.query(YouTubeDataLifecycle).filter_by(user_id=user.id).delete(synchronize_session=False)
+            account = db.query(User).filter_by(id=user.id).first()
+            if account is not None:
+                account.youtube_channel_id = None
+                account.youtube_channel_name = None
+                account.youtube_channel_handle = None
+                account.youtube_thumbnail = None
         db.commit()
     finally:
         db.close()
@@ -509,11 +560,68 @@ async def chat_websocket(websocket: WebSocket):
         chat_hub.detach(int(user_id), websocket)
 
 
+@router.post("/chat/overlay/rotate")
+async def rotate_chat_overlay(request: Request):
+    """Replace the account's overlay bearer token and revoke active old sessions."""
+    user = _user(request)
+    if user is None:
+        return JSONResponse({"error": "Authentication required"}, status_code=401)
+
+    origin = request.headers.get("origin")
+    try:
+        origin_parts = urlsplit(origin or "")
+        request_host = request.headers.get("host", "").lower()
+        same_origin = (
+            origin_parts.scheme in {"http", "https"}
+            and bool(request_host)
+            and origin_parts.netloc.lower() == request_host
+            and not origin_parts.username
+            and not origin_parts.password
+        )
+    except ValueError:
+        same_origin = False
+    if not same_origin:
+        return JSONResponse({"error": "Request origin could not be verified"}, status_code=403)
+
+    db = SessionLocal()
+    try:
+        acceptance = db.query(LegalAcceptance).filter_by(user_id=user.id).first()
+        if (
+            not acceptance
+            or acceptance.privacy_version != PRIVACY_POLICY_VERSION
+            or acceptance.terms_version != TERMS_VERSION
+        ):
+            return JSONResponse({"error": "Review and accept the current policies before changing overlay access"}, status_code=403)
+
+        row = db.query(ChatOverlayToken).filter_by(user_id=user.id).first()
+        token = secrets.token_urlsafe(24)
+        encrypted_token = encrypt_token(token)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        if row is None:
+            row = ChatOverlayToken(
+                user_id=user.id, token=encrypted_token, token_hash=token_hash
+            )
+            db.add(row)
+        else:
+            row.token = encrypted_token
+            row.token_hash = token_hash
+        db.commit()
+        overlay_url = str(request.url_for("chat_overlay", token=token))
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+    await chat_hub.revoke_overlay_clients(user.id)
+    return JSONResponse({"ok": True, "overlay_url": overlay_url})
+
+
 @router.get("/chat/overlay/{token}", response_class=HTMLResponse, name="chat_overlay")
 async def chat_overlay(request: Request, token: str):
     db = SessionLocal()
     try:
-        row = db.query(ChatOverlayToken).filter_by(token=token).first()
+        row = _find_overlay_token(db, token)
         if row is None:
             return HTMLResponse("Invalid LlamaQueue chat overlay URL.", status_code=404)
         user_id = row.user_id
@@ -536,7 +644,7 @@ async def chat_overlay(request: Request, token: str):
 async def chat_overlay_websocket(websocket: WebSocket, token: str):
     db = SessionLocal()
     try:
-        row = db.query(ChatOverlayToken).filter_by(token=token).first()
+        row = _find_overlay_token(db, token)
         user_id = row.user_id if row else None
         acceptance = db.query(LegalAcceptance).filter_by(user_id=user_id).first() if user_id is not None else None
         if not acceptance or acceptance.privacy_version != PRIVACY_POLICY_VERSION or acceptance.terms_version != TERMS_VERSION:
@@ -547,7 +655,7 @@ async def chat_overlay_websocket(websocket: WebSocket, token: str):
     if user_id is None:
         await websocket.close(code=4404)
         return
-    await chat_hub.attach(user_id, websocket, snapshot_limit=snapshot_limit)
+    await chat_hub.attach(user_id, websocket, snapshot_limit=snapshot_limit, client_type="overlay")
     try:
         while True:
             incoming = await websocket.receive_text()

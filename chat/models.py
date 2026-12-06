@@ -28,7 +28,10 @@ class ChatOverlayToken(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
-    token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    # Encrypted bearer secret; token_hash provides indexed lookup without
+    # storing the usable secret in plaintext.
+    token: Mapped[str] = mapped_column(String(256), unique=True, nullable=False)
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -61,28 +64,6 @@ class ChatIdentity(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
-class QueuePrioritySettings(Base):
-    """Per-creator priority order. Rank 1 is the highest priority."""
-    __tablename__ = "queue_priority_settings"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
-    settings_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-
-
-class QueueEntryPriority(Base):
-    """Priority metadata kept separately so the original queue-entry schema remains intact."""
-    __tablename__ = "queue_entry_priorities"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    queue_entry_id: Mapped[int] = mapped_column(ForeignKey("queue_entries.id", ondelete="CASCADE"), unique=True, index=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    priority_key: Mapped[str] = mapped_column(String(40), nullable=False)
-    priority_label: Mapped[str] = mapped_column(String(80), nullable=False)
-    priority_rank: Mapped[int] = mapped_column(Integer, nullable=False)
-    platform: Mapped[str] = mapped_column(String(20), nullable=False)
-    platform_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-
-
 class AppearancePreset(Base):
     """Three saved website appearance presets per creator."""
     __tablename__ = "appearance_presets"
@@ -108,3 +89,14 @@ class ChatResumeCursor(Base):
     live_chat_id: Mapped[str] = mapped_column(String(255), nullable=False)
     page_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class YouTubeDataLifecycle(Base):
+    """Tracks the last successful YouTube API refresh for channel metadata."""
+    __tablename__ = "youtube_data_lifecycle"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    last_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

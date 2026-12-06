@@ -1,6 +1,6 @@
 # LlamaQueue Unified Chat — Local Test Setup
 
-This is an additive chat management feature with separate OAuth grants and encrypted chat tokens. It reuses the existing login callbacks and keeps the main login flow separate from chat permissions. The priority build adds optional queue-priority metadata in separate tables.
+This is an additive chat management feature with encrypted chat tokens. Google sign-in includes the YouTube authorization required for the Google-backed queue and live-chat workflow; Twitch uses its own OAuth flow. Queue order remains creator-controlled through manual queue controls; membership indicators are display-only.
 
 ## What is included
 
@@ -72,22 +72,21 @@ The shared responsive stylesheet improves navigation, settings, queue/table over
 
 The chat dashboard now includes Integrated, Twitch, and YouTube views; browser-local pinned chatter tabs (scoped by platform identity); platform-specific badge display; send-to-all / send-to-Twitch / send-to-YouTube controls; and in-chat message deletion. A pinned Twitch identity and a pinned YouTube identity remain separate unless the operator independently verifies they belong to the same person.
 
-For full controls, reconnect each platform from the Unified Chat page using **Update permissions**. Twitch chat connection requests `user:read:chat`, `user:write:chat`, and `moderator:manage:chat_messages` in addition to the existing email scope. YouTube requests `youtube.force-ssl` for reading, sending, and supported moderation operations. These scopes are only requested when the user explicitly connects or updates the Unified Chat connection; the main LlamaQueue login flow is unchanged.
+For full controls, reconnect each platform from the Unified Chat page using **Update permissions** when needed. Twitch chat connection requests `user:read:chat`, `user:write:chat`, and `moderator:manage:chat_messages` in addition to the existing email scope. Google sign-in requests YouTube `youtube.force-ssl` because LlamaQueue's Google-backed queue workflow requires access to read the connected channel's live chat; this scope also supports sending and supported moderation operations. The YouTube grant is saved as the account's encrypted chat connection during Google sign-in.
 
 Platform permissions still apply. Twitch message deletion uses the broadcaster/moderator chat moderation API and cannot delete the broadcaster's own messages. YouTube message deletion requires the connected account to have moderator permissions in that live chat. A successful delete is struck through in the local feed. Twitch deletion notifications are reflected as they arrive through EventSub. YouTube's API does not provide the same immediate deletion event stream, so externally deleted YouTube messages may not update in real time; deletions initiated from LlamaQueue are reflected immediately after the API confirms success.
 
 Pinned chatter tabs are saved in the current browser's local storage. They are not synced between browsers/devices.
 
 
-## Membership badges and queue priority
+## Membership badges and creator-controlled queue order
 
 - The chat feed and OBS overlay show compact membership labels: Twitch `T1`, `T2`, `T3`; YouTube `MEM`; and tenure labels such as `3M`, `6M`, `1Y` when the platform provides tenure data.
-- Twitch subscription tier verification uses the official Helix subscriptions endpoint. The Unified Chat Twitch connection now requests `channel:read:subscriptions`; existing connections must use **Update permissions** once to grant the additional scope.
-- Twitch Prime shares the Tier 1 priority category. The platform reports Prime as a Tier 1 subscription for priority purposes.
-- YouTube membership recognition uses the live chat `isChatSponsor` field. YouTube member milestone chat events can provide tenure months. A YouTube member who has not posted a milestone event may show `MEM` without a tenure label.
-- The default priority order follows the discussed US monthly price comparison: Twitch Tier 3, Twitch Tier 2, YouTube Member, then Twitch Tier 1/Prime. The four ranks are independently configurable under **Settings → Subscription Priority**.
-- Priority is applied only when Nightbot supplies the caller's platform and platform user ID and LlamaQueue has observed/verified that platform identity in live chat. A username alone is never treated as proof of membership. Viewers joining without a verified platform identity remain in the standard FIFO queue.
-- Subscription tenure is display-only and never affects queue priority. Manual moderator queue movement remains available.
+- Twitch subscription tier display uses the official Helix subscriptions endpoint. The Unified Chat Twitch connection requests `channel:read:subscriptions`; existing connections may need **Update permissions** to grant the added scope.
+- YouTube membership display uses the live chat `isChatSponsor` field. YouTube member milestone chat events can provide tenure months. A YouTube member who has not posted a milestone event may show `MEM` without a tenure label.
+- Membership and tenure indicators are display-only. Twitch subscription status, Twitch tier, Prime status, YouTube membership status, and tenure do not affect queue placement.
+- All viewers join the queue in arrival order (FIFO). The creator controls queue order using LlamaQueue's existing manual movement actions.
+- Nightbot platform identity matching remains available for chat identity and moderation features; it is not used to calculate queue priority.
 
 
 ## Omni moderation

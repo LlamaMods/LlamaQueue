@@ -101,8 +101,9 @@
     </section>
 
     <section class="chat-overlay-panel">
-        <div><p class="chat-eyebrow">OBS BROWSER SOURCE</p><h2>Your chat overlay</h2><p>Paste this URL into an OBS Browser Source. Keep it private; anyone with the URL can view your combined chat.</p></div>
-        <div class="chat-overlay-url-row"><input id="chat-overlay-url" type="text" readonly value="{{ overlay_url }}" aria-label="OBS overlay URL"><button id="copy-overlay-url" type="button">Copy URL</button></div>
+        <div><p class="chat-eyebrow">OBS BROWSER SOURCE</p><h2>Your chat overlay</h2><p>Paste this URL into an OBS Browser Source. Share it only with people you approve. Anyone with the URL can view your combined chat. Rotate it to revoke the old URL and disconnect existing overlay sessions.</p></div>
+        <div class="chat-overlay-url-row"><input id="chat-overlay-url" type="text" readonly value="{{ overlay_url }}" aria-label="OBS overlay URL"><button id="copy-overlay-url" type="button">Copy URL</button><button id="rotate-overlay-url" type="button" class="secondary">Rotate URL</button></div>
+        <div class="chat-send-status" id="overlay-access-status" role="status" aria-live="polite"></div>
         <div class="chat-overlay-hint">Recommended starting size: 420 × 800 · Transparent background</div>
     </section>
 </div>

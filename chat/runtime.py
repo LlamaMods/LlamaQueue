@@ -1,9 +1,8 @@
 import asyncio
 import json
 import logging
-import re
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
 
 import grpc
@@ -27,22 +26,80 @@ class ChatHub:
     """Per-process live chat fan-out for dashboard and OBS browser clients."""
     def __init__(self):
         self.messages: dict[int, deque] = {}
+        self.youtube_message_max_age = timedelta(days=30)
         self.clients: dict[int, set] = {}
+        self.overlay_clients: dict[int, set] = {}
         self.tasks: dict[tuple[int, str], asyncio.Task] = {}
         self.status: dict[int, dict[str, str]] = {}
         self.youtube_live_chat_ids: dict[int, str] = {}
+        self.youtube_live_chat_id_seen_at: dict[int, datetime] = {}
         self._youtube_lookup_blocked_video: dict[int, str] = {}
-        # One YouTube StreamList worker per channel per process. Connected
-        # LlamaQueue users for the same channel subscribe to its fan-out.
-        self.youtube_channel_subscribers: dict[str, set[int]] = {}
-        self.youtube_channel_tasks: dict[str, asyncio.Task] = {}
-        # Explicit user-triggered fallback: one quota-metered discovery lookup
-        # only when the YouTube backup-connect button is pressed.
-        self.youtube_backup_connect_requests: set[str] = set()
+        # YouTube workers and chat data are isolated per LlamaQueue account.
+        self.youtube_tasks_by_user: dict[int, asyncio.Task] = {}
+        # Explicit user-triggered status confirmation using the same
+        # authorized YouTube live-broadcast detector as automatic polling.
+        self.youtube_backup_connect_requests: set[int] = set()
         self.twitch_badge_cache: dict[str, dict[str, str]] = {}
         self._lock = asyncio.Lock()
 
+    def prune_expired_youtube_messages(self, user_id: int | None = None, now=None):
+        """Drop transient YouTube API chat data at the 30-day age limit."""
+        now = now or datetime.now(timezone.utc)
+        user_ids = (
+            {user_id}
+            if user_id is not None
+            else (
+                set(self.messages)
+                | set(self.youtube_live_chat_ids)
+                | set(self.youtube_live_chat_id_seen_at)
+                | set(self._youtube_lookup_blocked_video)
+            )
+        )
+        for account_id in user_ids:
+            live_chat_seen = self.youtube_live_chat_id_seen_at.get(account_id)
+            if live_chat_seen is not None and now - live_chat_seen >= self.youtube_message_max_age:
+                self.youtube_live_chat_ids.pop(account_id, None)
+                self.youtube_live_chat_id_seen_at.pop(account_id, None)
+                self._youtube_lookup_blocked_video.pop(account_id, None)
+            elif live_chat_seen is None:
+                # Unknown-age identifiers and associated lookup state are not
+                # safe to retain, including for accounts with no message buffer.
+                self.youtube_live_chat_ids.pop(account_id, None)
+                self._youtube_lookup_blocked_video.pop(account_id, None)
+            history = self.messages.get(account_id)
+            if not history:
+                continue
+            kept = deque(maxlen=history.maxlen)
+            for item in history:
+                if item.get("platform") != "youtube":
+                    kept.append(item)
+                    continue
+                raw_timestamp = item.get("timestamp")
+                try:
+                    timestamp = datetime.fromisoformat(str(raw_timestamp).replace("Z", "+00:00"))
+                    if timestamp.tzinfo is None:
+                        timestamp = timestamp.replace(tzinfo=timezone.utc)
+                    if now - timestamp.astimezone(timezone.utc) < self.youtube_message_max_age:
+                        kept.append(item)
+                except (TypeError, ValueError):
+                    # Unknown-age YouTube data cannot be retained safely.
+                    continue
+            self.messages[account_id] = kept
+
     async def publish(self, user_id: int, message: dict[str, Any]):
+        if message.get("platform") == "youtube":
+            try:
+                published = datetime.fromisoformat(
+                    str(message.get("timestamp")).replace("Z", "+00:00")
+                )
+                if published.tzinfo is None:
+                    published = published.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - published.astimezone(timezone.utc) >= self.youtube_message_max_age:
+                    return
+            except (TypeError, ValueError):
+                # Do not retain YouTube API Data without a verifiable age.
+                return
+        self.prune_expired_youtube_messages(user_id)
         # Keep the most recent 300 messages for Omni scrollback. The browser
         # viewport is independent; it can show the latest messages while older
         # retained messages remain available by scrolling upward.
@@ -70,18 +127,51 @@ class ChatHub:
             for websocket in stale:
                 self.clients.get(user_id, set()).discard(websocket)
 
-    async def attach(self, user_id: int, websocket, snapshot_limit: int = 300):
+    async def attach(self, user_id: int, websocket, snapshot_limit: int = 300, client_type: str = "dashboard"):
         await websocket.accept()
         self.clients.setdefault(user_id, set()).add(websocket)
+        if client_type == "overlay":
+            self.overlay_clients.setdefault(user_id, set()).add(websocket)
+        self.prune_expired_youtube_messages(user_id)
         history = list(self.messages.get(user_id, []))
         await websocket.send_json({"type": "snapshot", "messages": history[-max(1, min(300, int(snapshot_limit))):], "status": self.status.get(user_id, {})})
 
     def detach(self, user_id: int, websocket):
         self.clients.get(user_id, set()).discard(websocket)
+        self.overlay_clients.get(user_id, set()).discard(websocket)
+
+    async def revoke_overlay_clients(self, user_id: int):
+        """Close every active OBS connection after its bearer URL is rotated."""
+        sockets = tuple(self.overlay_clients.pop(user_id, set()))
+        for websocket in sockets:
+            self.clients.get(user_id, set()).discard(websocket)
+            try:
+                await websocket.close(code=4003, reason="Overlay URL rotated")
+            except Exception:
+                pass
 
     async def forget_user(self, user_id: int):
-        """Clear transient chat content and close connected clients for a deleted account."""
+        """Cancel all account workers, then clear transient data and close clients."""
+        account_tasks = {
+            task for key, task in list(self.tasks.items())
+            if key[0] == user_id and task is not None
+        }
+        account_tasks.update(
+            task for task in [self.youtube_tasks_by_user.get(user_id)]
+            if task is not None
+        )
+        for key in [key for key in self.tasks if key[0] == user_id]:
+            self.tasks.pop(key, None)
+        self.youtube_tasks_by_user.pop(user_id, None)
+        self.youtube_backup_connect_requests.discard(user_id)
+        for task in account_tasks:
+            if not task.done():
+                task.cancel()
+        if account_tasks:
+            await asyncio.gather(*account_tasks, return_exceptions=True)
+
         sockets = tuple(self.clients.pop(user_id, set()))
+        self.overlay_clients.pop(user_id, None)
         for websocket in sockets:
             try:
                 await websocket.close(code=4001, reason="LlamaQueue account deleted")
@@ -90,9 +180,8 @@ class ChatHub:
         self.messages.pop(user_id, None)
         self.status.pop(user_id, None)
         self.youtube_live_chat_ids.pop(user_id, None)
+        self.youtube_live_chat_id_seen_at.pop(user_id, None)
         self._youtube_lookup_blocked_video.pop(user_id, None)
-        for key in [key for key in self.tasks if key[0] == user_id]:
-            self.tasks.pop(key, None)
 
     async def mark_deleted(self, user_id: int, platform: str, message_id: str | None, deleted_by: str | None = None):
         if not message_id:
@@ -114,21 +203,21 @@ class ChatHub:
     async def shutdown(self):
         """Cancel all chat workers and close sockets during application shutdown."""
         tasks = {task for task in self.tasks.values() if task and not task.done()}
-        tasks.update(task for task in self.youtube_channel_tasks.values() if task and not task.done())
+        tasks.update(task for task in self.youtube_tasks_by_user.values() if task and not task.done())
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         sockets = [socket for group in self.clients.values() for socket in tuple(group)]
         self.clients.clear()
+        self.overlay_clients.clear()
         for websocket in sockets:
             try:
                 await websocket.close(code=1001, reason="LlamaQueue server shutting down")
             except Exception:
                 pass
         self.tasks.clear()
-        self.youtube_channel_tasks.clear()
-        self.youtube_channel_subscribers.clear()
+        self.youtube_tasks_by_user.clear()
         self.youtube_backup_connect_requests.clear()
 
     async def start_all_connected_users(self):
@@ -181,76 +270,70 @@ class ChatHub:
                 if not channel_id:
                     await self.set_status(user_id, "youtube", "Connected · missing YouTube channel ID")
                     continue
-                subscribers = self.youtube_channel_subscribers.setdefault(channel_id, set())
-                subscribers.add(user_id)
-                shared_task = self.youtube_channel_tasks.get(channel_id)
-                if shared_task and not shared_task.done():
-                    self.tasks[key] = shared_task
-                    continue
-                shared_task = asyncio.create_task(
+                youtube_task = asyncio.create_task(
                     self._youtube_worker(user_id, config, channel_id),
-                    name=f"chat-youtube-channel-{channel_id}",
+                    name=f"chat-youtube-{user_id}",
                 )
-                self.youtube_channel_tasks[channel_id] = shared_task
-                self.tasks[key] = shared_task
+                self.youtube_tasks_by_user[user_id] = youtube_task
+                self.tasks[key] = youtube_task
             else:
                 self.tasks[key] = asyncio.create_task(
                     self._twitch_worker(user_id, config), name=f"chat-twitch-{user_id}"
                 )
 
+    async def clear_platform_data(self, user_id: int, platform: str):
+        """Remove one platform's transient chat data and notify only that account."""
+        history = self.messages.get(user_id)
+        if history is not None:
+            self.messages[user_id] = deque(
+                (item for item in history if item.get("platform") != platform),
+                maxlen=history.maxlen,
+            )
+        if platform == "youtube":
+            self.youtube_live_chat_ids.pop(user_id, None)
+            self.youtube_live_chat_id_seen_at.pop(user_id, None)
+            self._youtube_lookup_blocked_video.pop(user_id, None)
+        async with self._lock:
+            stale = []
+            for websocket in tuple(self.clients.get(user_id, set())):
+                try:
+                    await websocket.send_json({
+                        "type": "platform_data_cleared",
+                        "platform": platform,
+                    })
+                except Exception:
+                    stale.append(websocket)
+            for websocket in stale:
+                self.clients.get(user_id, set()).discard(websocket)
+
     async def stop_for_user_platform(self, user_id: int, platform: str):
-        """Stop one user's platform connection without disrupting shared channels."""
+        """Stop only this account's platform worker."""
         if platform not in {"twitch", "youtube"}:
             return
-
-        key = (user_id, platform)
-        task = self.tasks.pop(key, None)
-
+        platform_tasks = set()
+        task = self.tasks.pop((user_id, platform), None)
+        if task is not None:
+            platform_tasks.add(task)
         if platform == "youtube":
-            # A YouTube worker is shared by every LlamaQueue user connected to
-            # the same channel. Remove only this subscriber; stop the worker
-            # only when nobody else is using that channel.
-            db = SessionLocal()
-            try:
-                row = db.query(ChatConnection).filter_by(
-                    user_id=user_id, platform="youtube"
-                ).first()
-                channel_id = str(row.platform_user_id or "") if row else ""
-            finally:
-                db.close()
-
-            if channel_id:
-                subscribers = self.youtube_channel_subscribers.get(channel_id)
-                if subscribers is not None:
-                    subscribers.discard(user_id)
-                    if not subscribers:
-                        self.youtube_channel_subscribers.pop(channel_id, None)
-                        channel_task = self.youtube_channel_tasks.pop(channel_id, None)
-                        if channel_task and not channel_task.done():
-                            channel_task.cancel()
-                            try:
-                                await channel_task
-                            except asyncio.CancelledError:
-                                pass
-                        self.youtube_backup_connect_requests.discard(channel_id)
-            # If the user was the last subscriber, task is the same shared
-            # channel task and has already been cancelled above.
-            elif task and not task.done():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-            self.youtube_live_chat_ids.pop(user_id, None)
-            self._youtube_lookup_blocked_video.pop(user_id, None)
-        elif task and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-
+            youtube_task = self.youtube_tasks_by_user.pop(user_id, None)
+            if youtube_task is not None:
+                platform_tasks.add(youtube_task)
+            self.youtube_backup_connect_requests.discard(user_id)
+        for platform_task in platform_tasks:
+            if not platform_task.done():
+                platform_task.cancel()
+        if platform_tasks:
+            await asyncio.gather(*platform_tasks, return_exceptions=True)
+        if platform == "youtube":
+            await self.clear_platform_data(user_id, "youtube")
         await self.set_status(user_id, platform, "Not connected")
+
+    async def handle_youtube_revocation(self, user_id: int, channel_id: str | None = None):
+        """Stop a revoked account's worker and clear only its YouTube data."""
+        await self.stop_for_user_platform(user_id, "youtube")
+        await self.set_status(
+            user_id, "youtube", "Google authorization revoked · reconnect YouTube"
+        )
 
     def _record_identity(self, user_id: int, platform: str, platform_user_id: str | None,
                          username: str | None, is_member: bool, subscription_key: str | None = None,
@@ -849,68 +932,54 @@ class ChatHub:
                 retry_delay = min(retry_delay * 2, 60)
 
     async def _youtube_channel_status(self, channel_id: str, owner_user_id: int, value: str):
-        subscribers = set(self.youtube_channel_subscribers.get(channel_id, {owner_user_id}))
-        for subscriber_id in subscribers:
-            await self.set_status(subscriber_id, "youtube", value)
+        await self.set_status(owner_user_id, "youtube", value)
 
     async def _youtube_channel_publish(self, channel_id: str, owner_user_id: int, message: dict[str, Any]):
-        subscribers = set(self.youtube_channel_subscribers.get(channel_id, {owner_user_id}))
-        for subscriber_id in subscribers:
-            if message.get("user_id"):
-                self._record_identity(
-                    subscriber_id, "youtube", str(message.get("user_id")),
-                    message.get("username"), bool(message.get("member")),
-                    "youtube_member" if message.get("member") else None,
-                )
-            await self.publish(subscriber_id, dict(message))
+        if message.get("user_id"):
+            self._record_identity(
+                owner_user_id, "youtube", str(message.get("user_id")),
+                message.get("username"), bool(message.get("member")),
+                "youtube_member" if message.get("member") else None,
+            )
+        await self.publish(owner_user_id, dict(message))
 
     async def _youtube_channel_mark_deleted(self, channel_id: str, owner_user_id: int, message_id: str | None, deleted_by: str | None = None):
-        subscribers = set(self.youtube_channel_subscribers.get(channel_id, {owner_user_id}))
-        for subscriber_id in subscribers:
-            await self.mark_deleted(subscriber_id, "youtube", message_id, deleted_by)
+        await self.mark_deleted(owner_user_id, "youtube", message_id, deleted_by)
 
-    def request_youtube_backup_connect(self, channel_id: str) -> None:
-        """Queue one explicit YouTube API discovery attempt for this channel."""
-        if channel_id:
-            self.youtube_backup_connect_requests.add(str(channel_id))
+    def request_youtube_backup_connect(self, user_id: int) -> None:
+        """Queue an immediate live-status confirmation for one authorized account."""
+        if user_id:
+            self.youtube_backup_connect_requests.add(int(user_id))
 
     @staticmethod
-    def _youtube_public_live(channel_id: str | None) -> tuple[bool | None, str | None]:
-        """Check a channel's public /live page without consuming YouTube Data API quota."""
+    def _youtube_api_live(youtube, channel_id: str | None) -> tuple[bool | None, str | None, str | None]:
+        """Detect the authenticated channel's active broadcast through YouTube Data API v3."""
         if not channel_id:
-            return False, None
-        try:
-            response = requests.get(
-                f"https://www.youtube.com/channel/{channel_id}/live",
-                headers={"User-Agent": "Mozilla/5.0 (compatible; LlamaQueue/1.0)"},
-                timeout=12,
-                allow_redirects=True,
+            return False, None, None
+
+        result = youtube.liveBroadcasts().list(
+            part="id,snippet,status",
+            mine=True,
+            broadcastType="all",
+            maxResults=50,
+        ).execute()
+
+        for broadcast in result.get("items", []):
+            if broadcast.get("status", {}).get("lifeCycleStatus") != "live":
+                continue
+
+            snippet = broadcast.get("snippet", {})
+            broadcast_channel_id = snippet.get("channelId")
+            if broadcast_channel_id and str(broadcast_channel_id) != str(channel_id):
+                continue
+
+            return (
+                True,
+                broadcast.get("id"),
+                snippet.get("liveChatId"),
             )
-            if response.status_code == 404:
-                return False, None
-            if response.status_code != 200:
-                return None, None
-            html = response.text
-            # /live may redirect to a watch URL. Only treat it as live when
-            # YouTube's page explicitly marks the current broadcast as live now.
-            live_now = bool(
-                re.search(r'"isLiveNow"\s*:\s*true', html)
-                or re.search(r'"isLive"\s*:\s*true', html)
-            )
-            if not live_now:
-                return False, None
-            video_id = None
-            match = re.search(r'[?&]v=([A-Za-z0-9_-]{11})', response.url)
-            if match:
-                video_id = match.group(1)
-            if not video_id:
-                match = re.search(r'"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"', html)
-                if match:
-                    video_id = match.group(1)
-            return True, video_id
-        except requests.RequestException as exc:
-            logger.warning("YouTube public live-page check failed for channel %s: %s", channel_id, exc)
-            return None, None
+
+        return False, None, None
 
     async def _youtube_worker(self, user_id: int, config: dict, channel_id: str | None = None):
         import os
@@ -931,137 +1000,118 @@ class ChatHub:
             previous_chat_id = None
             previous_video_id = None
             page_token = None
+            # liveBroadcasts.list costs one quota unit per request. The normal
+            # background check runs every 20 minutes; the Connect button queues
+            # an immediate manual check without waiting for this interval.
+            live_detection_interval = max(
+                30, int(os.getenv("YOUTUBE_LIVE_DETECTION_INTERVAL_SECONDS", "1200"))
+            )
+            last_live_detection_at = 0.0
+            cached_live_detection = (None, None, None)
+            # Omni is a live-session view, not an archive. Once YouTube
+            # confirms the channel is offline, clear that account's old
+            # YouTube messages once; keep them only while a live is active.
+            offline_cleanup_done = False
+            loop = asyncio.get_running_loop()
 
             while True:
                 if credentials.expired and credentials.refresh_token:
                     await asyncio.to_thread(credentials.refresh, GoogleRequest())
                     await self._save_tokens(user_id, "youtube", credentials.token, credentials.refresh_token, credentials.expiry)
 
-                # Offline detection uses the public channel page, not the
-                # quota-metered YouTube Data API. No API request is made while
-                # the channel is offline.
-                is_live, public_video_id = await asyncio.to_thread(
-                    self._youtube_public_live, config.get("platform_user_id")
+                # Detect the connected channel's live broadcast through the
+                # authorized YouTube Live Streaming API. This replaces all
+                # public /live-page HTML scraping.
+                manual_check = user_id in self.youtube_backup_connect_requests
+                if manual_check:
+                    self.youtube_backup_connect_requests.discard(user_id)
+                    await self._youtube_channel_status(
+                        channel_id, user_id, "Manual YouTube connection check…"
+                    )
+
+                now = loop.time()
+                if manual_check or now - last_live_detection_at >= live_detection_interval:
+                    try:
+                        cached_live_detection = await asyncio.to_thread(
+                            self._youtube_api_live, youtube, channel_id
+                        )
+                    except Exception as detection_error:
+                        cached_live_detection = (None, None, None)
+                        logger.warning(
+                            "YouTube API live detection failed for channel %s: %s",
+                            channel_id, detection_error
+                        )
+                    last_live_detection_at = loop.time()
+
+                is_live, api_video_id, api_chat_id = cached_live_detection
+                detection_wait = max(
+                    1, live_detection_interval - (loop.time() - last_live_detection_at)
                 )
-                if is_live and public_video_id:
-                    if previous_video_id and public_video_id != previous_video_id:
+
+                if manual_check:
+                    if is_live is False:
+                        await self._youtube_channel_status(
+                            channel_id, user_id,
+                            "No active YouTube live chat found · automatic detection remains on"
+                        )
+                    elif is_live is None:
+                        await self._youtube_channel_status(
+                            channel_id, user_id,
+                            "YouTube API check unavailable · automatic detection remains on"
+                        )
+
+                if is_live:
+                    offline_cleanup_done = False
+
+                if is_live and api_video_id:
+                    if previous_video_id and api_video_id != previous_video_id:
                         # A new live video means the old live-chat ID and resume
                         # cursor must not be reused for the new broadcast.
                         previous_chat_id = None
                         page_token = None
                         self.youtube_live_chat_ids.pop(user_id, None)
+                        self.youtube_live_chat_id_seen_at.pop(user_id, None)
                         self._youtube_lookup_blocked_video.pop(user_id, None)
-                    previous_video_id = public_video_id
-
-                # The manual backup button is the only path that performs a
-                # discovery lookup when public-page detection says the channel
-                # is offline/unknown. It is one-shot per click, never a poll.
-                if channel_id in self.youtube_backup_connect_requests:
-                    self.youtube_backup_connect_requests.discard(channel_id)
-                    if not is_live:
-                        await self._youtube_channel_status(
-                            channel_id, user_id, "Manual YouTube connection check…"
-                        )
-                        try:
-                            backup_result = await asyncio.to_thread(
-                                lambda: youtube.liveBroadcasts().list(
-                                    part="id,snippet,status", mine=True,
-                                    broadcastType="all", maxResults=50
-                                ).execute()
-                            )
-                            for broadcast in backup_result.get("items", []):
-                                if broadcast.get("status", {}).get("lifeCycleStatus") != "live":
-                                    continue
-                                backup_chat_id = broadcast.get("snippet", {}).get("liveChatId")
-                                if backup_chat_id:
-                                    live_chat_id = backup_chat_id
-                                    previous_chat_id = backup_chat_id
-                                    previous_video_id = broadcast.get("id") or public_video_id
-                                    self.youtube_live_chat_ids[user_id] = backup_chat_id
-                                    is_live = True
-                                    public_video_id = previous_video_id
-                                    self._youtube_lookup_blocked_video.pop(user_id, None)
-                                    break
-                            if not is_live:
-                                await self._youtube_channel_status(
-                                    channel_id, user_id,
-                                    "No active YouTube live chat found · automatic detection remains on"
-                                )
-                        except Exception as backup_error:
-                            quota_exhausted = (
-                                "quotaExceeded" in str(backup_error)
-                                or getattr(backup_error, "reason", None) == "quotaExceeded"
-                            )
-                            label = "YouTube API quota exhausted" if quota_exhausted else "Backup check failed"
-                            await self._youtube_channel_status(
-                                channel_id, user_id,
-                                f"{label} · automatic detection remains on"
-                            )
-                            logger.warning(
-                                "Manual YouTube backup lookup failed for channel %s: %s",
-                                channel_id, backup_error
-                            )
+                    previous_video_id = api_video_id
 
                 if is_live is None:
-                    # A page/network failure is not proof that the broadcast ended.
-                    # Keep the known chat ID and resume token intact.
+                    # An API/network failure is not proof that the broadcast
+                    # ended. Keep the known chat ID and resume token intact.
                     if previous_chat_id:
                         live_chat_id = previous_chat_id
                     else:
                         await self._youtube_channel_status(channel_id, user_id, "Connected · checking live status")
-                        await asyncio.sleep(30)
+                        await asyncio.sleep(detection_wait)
                         continue
                 elif not is_live:
+                    if not offline_cleanup_done:
+                        await self.clear_platform_data(user_id, "youtube")
+                        offline_cleanup_done = True
                     self.youtube_live_chat_ids.pop(user_id, None)
+                    self.youtube_live_chat_id_seen_at.pop(user_id, None)
                     self._youtube_lookup_blocked_video.pop(user_id, None)
                     previous_chat_id = None
                     previous_video_id = None
                     page_token = None
                     await self._youtube_channel_status(channel_id, user_id, "Connected · waiting for a live stream")
-                    await asyncio.sleep(45)
+                    await asyncio.sleep(detection_wait)
                     continue
-
-                # Keep the known chat ID across transient StreamList disconnects.
-                live_chat_id = previous_chat_id or self.youtube_live_chat_ids.get(user_id)
-                if not live_chat_id:
-                    # One discovery lookup per live video. Do not repeatedly
-                    # spend quota if the live chat is unavailable or quota is exhausted.
-                    lookup_key = public_video_id or "__unknown_live_video__"
-                    if lookup_key == self._youtube_lookup_blocked_video.get(user_id):
-                        await self._youtube_channel_status(channel_id, user_id, "Live detected · chat lookup unavailable")
-                        await asyncio.sleep(45)
-                        continue
-                    try:
-                        result = await asyncio.to_thread(
-                            lambda: youtube.liveBroadcasts().list(
-                                part="id,snippet,status", mine=True,
-                                broadcastType="all", maxResults=50
-                            ).execute()
-                        )
-                        for broadcast in result.get("items", []):
-                            if broadcast.get("status", {}).get("lifeCycleStatus") == "live":
-                                live_chat_id = broadcast.get("snippet", {}).get("liveChatId")
-                                if live_chat_id:
-                                    break
-                    except Exception as lookup_error:
-                        reason = getattr(lookup_error, "reason", None)
-                        quota_exhausted = "quotaExceeded" in str(lookup_error) or reason == "quotaExceeded"
-                        self._youtube_lookup_blocked_video[user_id] = lookup_key
-                        if quota_exhausted:
-                            await self._youtube_channel_status(channel_id, user_id, "Live detected · YouTube API quota exhausted")
-                            logger.error("YouTube chat lookup hit quota for user %s; keeping worker alive", user_id)
-                        else:
-                            await self._youtube_channel_status(channel_id, user_id, "Live detected · chat lookup temporarily unavailable")
-                            logger.warning("YouTube chat lookup failed for user %s; will not repeatedly spend quota: %s", user_id, lookup_error)
-                        await asyncio.sleep(60)
-                        continue
+                else:
+                    # The API returns the active liveChatId with the broadcast.
+                    # Reuse the last known ID only if this is the same video.
+                    live_chat_id = (
+                        api_chat_id
+                        or previous_chat_id
+                        or self.youtube_live_chat_ids.get(user_id)
+                    )
                     if not live_chat_id:
-                        self._youtube_lookup_blocked_video[user_id] = lookup_key
                         await self._youtube_channel_status(channel_id, user_id, "Live detected · no live chat available")
-                        await asyncio.sleep(45)
+                        await asyncio.sleep(detection_wait)
                         continue
+
 
                 self.youtube_live_chat_ids[user_id] = live_chat_id
+                self.youtube_live_chat_id_seen_at[user_id] = datetime.now(timezone.utc)
                 if live_chat_id != previous_chat_id:
                     page_token = None
                     previous_chat_id = live_chat_id

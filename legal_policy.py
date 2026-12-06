@@ -2,8 +2,8 @@ from datetime import datetime
 
 from database.models import LegalAcceptance
 
-PRIVACY_POLICY_VERSION = "2026-11-18-v1"
-TERMS_VERSION = "2026-11-18-v1"
+PRIVACY_POLICY_VERSION = "2026-12-05-v3"
+TERMS_VERSION = "2026-12-05-v2"
 
 
 def session_has_current_acceptance(request) -> bool:

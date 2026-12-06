@@ -12,6 +12,13 @@ def get_creator_from_nightbot(
     if provider == "youtube":
         user = (
             db.query(User)
+            .filter(User.nightbot_provider == "youtube", User.nightbot_provider_id == provider_id)
+            .first()
+        )
+        if user:
+            return user
+        user = (
+            db.query(User)
             .filter(User.youtube_channel_id == provider_id)
             .first()
         )
@@ -19,6 +26,13 @@ def get_creator_from_nightbot(
             return user
 
     elif provider == "twitch":
+        user = (
+            db.query(User)
+            .filter(User.nightbot_provider == "twitch", User.nightbot_provider_id == provider_id)
+            .first()
+        )
+        if user:
+            return user
         user = (
             db.query(User)
             .filter(User.twitch_user_id == provider_id)

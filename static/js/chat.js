@@ -211,6 +211,16 @@
         const deleteButton = row.querySelector('.chat-delete-message'); if (deleteButton) deleteButton.remove();
     }
 
+    function clearPlatformMessages(platform) {
+        list.querySelectorAll(`.chat-message[data-platform="${platform}"]`).forEach(row => row.remove());
+        for (const key of [...messageNodes.keys()]) {
+            if (key.startsWith(`${platform}:`)) messageNodes.delete(key);
+        }
+        for (const key of [...seen]) {
+            if (key.startsWith(`${platform}:`)) seen.delete(key);
+        }
+    }
+
     function addMessage(message) {
         if (!message || !message.text) return;
         const wasAtBottom = (list.scrollHeight - list.scrollTop - list.clientHeight) < 80;
@@ -501,6 +511,34 @@
         setTimeout(() => copyButton.textContent = 'Copy URL', 1600);
     });
 
+    const rotateOverlayButton = document.getElementById('rotate-overlay-url');
+    rotateOverlayButton?.addEventListener('click', async () => {
+        const input = document.getElementById('chat-overlay-url');
+        const status = document.getElementById('overlay-access-status');
+        if (!window.confirm('Rotate the OBS overlay URL? The old URL will stop working, including existing overlay connections.')) return;
+        rotateOverlayButton.disabled = true;
+        const originalLabel = rotateOverlayButton.textContent;
+        rotateOverlayButton.textContent = 'Rotating…';
+        if (status) status.textContent = 'Revoking the previous overlay URL…';
+        try {
+            const response = await fetch('/chat/overlay/rotate', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                credentials: 'same-origin',
+                body: '{}'
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Could not rotate overlay URL');
+            input.value = result.overlay_url;
+            if (status) status.textContent = 'New overlay URL created. Update your OBS Browser Source; the previous URL has been revoked.';
+        } catch (error) {
+            if (status) status.textContent = `Overlay URL rotation failed: ${error.message}`;
+        } finally {
+            rotateOverlayButton.textContent = originalLabel;
+            rotateOverlayButton.disabled = false;
+        }
+    });
+
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socketUrl = `${protocol}//${location.host}/chat/ws`;
     let socket = null;
@@ -552,6 +590,7 @@
                     Object.entries(data.viewer_counts || {}).forEach(([platform, value]) => setViewerCount(platform, value));
                 } else if (data.type === 'message') addMessage(data.message);
                 else if (data.type === 'message_deleted') markDeleted(data.platform, data.message_id, data.deleted_by);
+                else if (data.type === 'platform_data_cleared') clearPlatformMessages(data.platform);
                 else if (data.type === 'status') setStatus(data.platform, data.status);
                 else if (data.type === 'viewer_count') setViewerCount(data.platform, data);
             });

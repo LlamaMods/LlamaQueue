@@ -57,7 +57,6 @@
                     <tr>
                         <th>YouTube</th>
                         <th>Player</th>
-                        <th>Priority</th>
                     </tr>
 
                     {% for player in current %}
@@ -68,7 +67,6 @@
 
                         <td>{{ player.player if player.player else "Not Set" }}</td>
 
-                        <td>{% if player.priority_badge %}<span class="queue-priority-pill">{{ player.priority_badge }}</span>{% else %}<span class="queue-standard-label">Standard</span>{% endif %}</td>
 
                     </tr>
 
@@ -142,7 +140,6 @@
 
                         <th>Player</th>
 
-                        <th>Priority</th>
 
                         <th>Waiting</th>
 
@@ -184,7 +181,6 @@
 
                         <td>{{ player.player if player.player else "Not Set" }}</td>
 
-                        <td>{% if player.priority_badge %}<span class="queue-priority-pill">{{ player.priority_badge }}</span>{% else %}<span class="queue-standard-label">Standard</span>{% endif %}</td>
 
                         <td>
 
@@ -274,7 +270,7 @@
 
                                     <button
                                         class="success"
-                                        title="Priority">
+                                        title="Move to front">
 
                                         ⭐
 

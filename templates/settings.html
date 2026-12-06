@@ -169,48 +169,16 @@
     </form>
   </section>
 
-  <section class="priority-settings-card">
-    <div class="priority-settings-heading">
+  <section class="queue-ordering-card">
+    <div class="queue-ordering-heading">
       <div>
-        <p class="section-kicker">QUEUE ADVANTAGES</p>
-        <h2>Subscription Priority</h2>
-        <p>Verified active memberships can move eligible viewers ahead of lower-priority entries. Rank 1 is highest. Subscription age never changes priority.</p>
+        <p class="section-kicker">QUEUE CONTROL</p>
+        <h2>Creator-Controlled Queue Order</h2>
+        <p>Everyone joins the queue in arrival order. You control the final order using the queue management actions.</p>
       </div>
-      <span class="priority-status-pill">Separate priority groups</span>
+      <span class="queue-ordering-pill">Manual control</span>
     </div>
-    {% if request.query_params.get('priority_error') %}
-      <p class="priority-error" role="alert">Each category needs its own rank from 1 to 4. No two categories can share a rank.</p>
-    {% endif %}
-    {% if request.query_params.get('saved') == 'priority' %}
-      <p class="priority-saved" role="status">Priority settings saved.</p>
-    {% endif %}
-    <form action="/settings/priority" method="post">
-      <label class="priority-enable"><input type="checkbox" name="priority_enabled" value="1" {% if priority_settings.enabled %}checked{% endif %}> Enable automatic subscription priority</label>
-      <div class="priority-rank-grid">
-        <label><span>Twitch Tier 3 · $24.99</span>
-          <select name="priority_t3">
-            {% for rank in range(1,5) %}<option value="{{ rank }}" {% if priority_settings.ranks.twitch_t3 == rank %}selected{% endif %}>Priority {{ rank }}</option>{% endfor %}
-          </select>
-        </label>
-        <label><span>Twitch Tier 2 · $9.99</span>
-          <select name="priority_t2">
-            {% for rank in range(1,5) %}<option value="{{ rank }}" {% if priority_settings.ranks.twitch_t2 == rank %}selected{% endif %}>Priority {{ rank }}</option>{% endfor %}
-          </select>
-        </label>
-        <label><span>YouTube Member · $7.99</span>
-          <select name="priority_youtube_member">
-            {% for rank in range(1,5) %}<option value="{{ rank }}" {% if priority_settings.ranks.youtube_member == rank %}selected{% endif %}>Priority {{ rank }}</option>{% endfor %}
-          </select>
-        </label>
-        <label><span>Twitch Tier 1 + Prime (shared rank) · $5.99 Tier 1</span>
-          <select name="priority_t1">
-            {% for rank in range(1,5) %}<option value="{{ rank }}" {% if priority_settings.ranks.twitch_t1 == rank %}selected{% endif %}>Priority {{ rank }}</option>{% endfor %}
-          </select>
-        </label>
-      </div>
-      <p class="priority-price-note">Default order follows the US price comparison. Prime shares Tier 1 priority. Actual prices may vary by country and purchase method. Twitch tier verification requires granting the added permission through Unified Chat → Update permissions. Priority is granted only from verified platform IDs, never from a typed username.</p>
-      <div class="priority-settings-actions"><button class="primary-button" type="submit">Save priority order</button></div>
-    </form>
+    <p class="queue-ordering-note">Twitch subscriptions, YouTube memberships, and subscription tenure do not affect queue placement. Membership badges may still appear in chat, but they are display-only.</p>
   </section>
 </div>
 <script>

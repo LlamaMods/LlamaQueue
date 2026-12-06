@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101418">
+  <meta name="description" content="LlamaQueue helps livestream creators manage viewer queues, unified Twitch and YouTube chat, moderation, and OBS chat overlays.">
+  <title>LlamaQueue · Queue management for livestream creators</title>
+  <link rel="icon" type="image/svg+xml" href="/static/llamaqueue-icon.svg">
+  <link rel="stylesheet" href="/static/home.css">
+</head>
+<body>
+  <div class="site-shell">
+    <header class="topbar">
+      <a class="wordmark" href="/" aria-label="LlamaQueue home">LlamaQueue <span>ALPHA</span></a>
+      <nav aria-label="Main navigation">
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+        {% if current_user %}<a class="nav-cta" href="/dashboard">Open dashboard</a>{% else %}<a class="nav-cta" href="#sign-in">Sign in</a>{% endif %}
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">BUILT FOR LIVESTREAM CREATORS</p>
+          <h1>Keep your community moving.</h1>
+          <p class="hero-lede">LlamaQueue is a creator-focused queue management and livestream chat tool. Organize viewer sign-ups, control queue order, and manage Twitch and YouTube conversations from one place.</p>
+          {% if current_user %}
+            <a class="primary-button" href="/dashboard">Open your dashboard <span aria-hidden="true">→</span></a>
+            <p class="signed-in">Signed in as {{ current_user.display_name }}.</p>
+          {% else %}
+            <div class="hero-actions" id="sign-in">
+              <a class="primary-button" href="/auth/login/google">Continue with Google</a>
+              <a class="secondary-button" href="/auth/login/twitch">Continue with Twitch</a>
+            </div>
+            <p class="signed-in">Sign in is required to access your queue and creator tools. Google sign-in includes the YouTube permissions needed to read your channel's live chat.</p>
+          {% endif %}
+        </div>
+        <div class="hero-panel" aria-label="LlamaQueue feature summary">
+          <div class="panel-top"><span class="panel-dot"></span><span class="panel-dot"></span><span class="panel-dot"></span><span class="panel-label">CREATOR WORKSPACE</span></div>
+          <div class="queue-preview">
+            <div class="preview-heading"><span>Community queue</span><span class="live-state">● READY</span></div>
+            <div class="preview-row active"><span class="position">01</span><span class="player">Current lobby</span><span class="row-state">Playing</span></div>
+            <div class="preview-row"><span class="position">02</span><span class="player">Next up</span><span class="row-state">Waiting</span></div>
+            <div class="preview-row"><span class="position">03</span><span class="player">On deck</span><span class="row-state">Waiting</span></div>
+            <div class="preview-divider"></div>
+            <div class="preview-foot"><span>Creator-controlled order</span><span>●</span></div>
+          </div>
+          <div class="mini-tools"><div><b>Omni Chat</b><small>Twitch + YouTube</small></div><div><b>OBS Overlay</b><small>Browser source</small></div></div>
+        </div>
+      </section>
+
+      <section class="features" aria-label="LlamaQueue features">
+        <article><span class="feature-icon">01</span><h2>Manage your queue</h2><p>Let viewers register and join. Set lobby sizes, move entries manually, and keep control of who plays next.</p></article>
+        <article><span class="feature-icon">02</span><h2>Bring chat together</h2><p>View Twitch and YouTube messages in Omni, with platform-specific views and chat moderation tools.</p></article>
+        <article><span class="feature-icon">03</span><h2>Stream with your tools</h2><p>Customize your chat display, manage Nightbot commands, and use a dedicated OBS browser-source overlay.</p></article>
+      </section>
+
+      <section class="privacy-note">
+        <div><p class="eyebrow">ACCOUNT-BASED ACCESS</p><h2>Your workspace stays behind sign-in.</h2><p>The public pages explain the service and its policies. Queue dashboards, creator settings, connected accounts, and chat management require authentication. Google sign-in includes YouTube authorization because LlamaQueue's Google-backed queue workflow depends on reading the connected channel's live chat. Twitch is authorized through its own sign-in or connection flow.</p></div>
+        <a href="/privacy">Read how data is handled <span aria-hidden="true">→</span></a>
+      </section>
+
+      <section class="platform-note">
+        <h2>Third-party connections</h2>
+        <p>LlamaQueue can connect to Google/YouTube, Twitch, and Nightbot to provide the features you choose. YouTube features use YouTube API Services and are subject to the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms of Service</a> and <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a>. LlamaQueue is independently operated and is not affiliated with or endorsed by Google, YouTube, Twitch, or Nightbot.</p>
+      </section>
+    </main>
+
+    <footer><span>© LlamaQueue · An independently operated project</span><div><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a><a href="/data-deletion">Data &amp; Account Deletion</a><a href="mailto:Rjmortii@gmail.com">Contact</a></div></footer>
+  </div>
+</body>
+</html>

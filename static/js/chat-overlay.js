@@ -35,7 +35,7 @@
         const fadeFor = 6000;
         if (age >= visibleFor + fadeFor) return;
         empty?.remove();empty=null;
-        const row=document.createElement('div');row.className='chat-message';
+        const row=document.createElement('div');row.className='chat-message';row.dataset.platform=message.platform;
         const badge=document.createElement('span');badge.className=`chat-message-platform ${message.platform}`;badge.textContent=message.platform==='twitch'?'T':'▶';
         const content=document.createElement('div');content.className='chat-message-content';
         const meta=document.createElement('div');meta.className='chat-message-meta';
@@ -77,7 +77,7 @@
     const protocol=location.protocol==='https:'?'wss:':'ws:';
     const socket=new WebSocket(`${protocol}//${location.host}/chat/overlay/ws/${encodeURIComponent(token)}`);
     socket.addEventListener('open',()=>socket.send('ready'));
-    socket.addEventListener('message',event=>{const data=JSON.parse(event.data);if(data.type==='snapshot')(data.messages||[]).forEach(addMessage);else if(data.type==='message')addMessage(data.message);});
+    socket.addEventListener('message',event=>{const data=JSON.parse(event.data);if(data.type==='snapshot')(data.messages||[]).forEach(addMessage);else if(data.type==='message')addMessage(data.message);else if(data.type==='platform_data_cleared')list.querySelectorAll(`.chat-message[data-platform=\"${data.platform}\"]`).forEach(row=>row.remove());});
     const heartbeat=setInterval(()=>{if(socket.readyState===WebSocket.OPEN)socket.send('ping');},20000);
     window.addEventListener('beforeunload',()=>{clearInterval(heartbeat);socket.close();});
 })();

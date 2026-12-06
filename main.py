@@ -1,6 +1,8 @@
 import os
+import asyncio
 import json
 import logging
+import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -27,8 +29,7 @@ from database.models import CommandMapping
 from database.session import Base, engine, SessionLocal
 from database.session import SessionLocal
 from services.user_resolver import get_creator_from_nightbot
-from services.priority_service import PriorityService
-from chat.models import QueueEntryPriority, QueuePrioritySettings, AppearancePreset, ChatConnection
+from chat.models import AppearancePreset, ChatConnection, YouTubeDataLifecycle
 from urllib.parse import parse_qs
 
 from services.history_service import HistoryService
@@ -47,38 +48,141 @@ from bot import LlamaBot
 from legal_policy import (PRIVACY_POLICY_VERSION, TERMS_VERSION, user_has_current_acceptance, save_acceptance)
 from chat.security import decrypt_token, encrypt_token
 from services.oauth_revocation import revoke_oauth_token
+from services.youtube_data_lifecycle import run_youtube_data_lifecycle
+from services.google_revocation_monitor import run_google_revocation_check
 
 logger = logging.getLogger(__name__)
+
+
+class OverlayAccessLogRedactionFilter(logging.Filter):
+    """Redact bearer overlay tokens from Uvicorn's standard access log."""
+    _overlay_path = re.compile(r"(/chat/overlay/(?:ws/)?)[^/?\s]+")
+
+    def filter(self, record):
+        if isinstance(record.args, tuple):
+            redacted = []
+            for value in record.args:
+                if isinstance(value, str) and "/chat/overlay/" in value:
+                    value = self._overlay_path.sub(r"\1[REDACTED]", value)
+                redacted.append(value)
+            record.args = tuple(redacted)
+        elif isinstance(record.args, dict):
+            record.args = {
+                key: self._overlay_path.sub(r"\1[REDACTED]", value)
+                if isinstance(value, str) and "/chat/overlay/" in value else value
+                for key, value in record.args.items()
+            }
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(OverlayAccessLogRedactionFilter())
+
+async def _youtube_memory_retention_loop():
+    """Prune transient YouTube chat data frequently, independent of API polling."""
+    while True:
+        try:
+            chat_hub.prune_expired_youtube_messages()
+        except Exception:
+            logger.exception("YouTube in-memory message retention pass failed")
+        await asyncio.sleep(300)
+
+
+async def _youtube_data_lifecycle_loop():
+    """Refresh/prune YouTube API Data and validate Google grants daily."""
+    while True:
+        try:
+            result = await asyncio.to_thread(run_youtube_data_lifecycle)
+            logger.info("YouTube data lifecycle pass completed: %s", result)
+        except Exception:
+            logger.exception("YouTube data lifecycle pass failed")
+
+        try:
+            revocation_result = await asyncio.to_thread(run_google_revocation_check)
+            for revoked in revocation_result.get("revoked", []):
+                await chat_hub.handle_youtube_revocation(
+                    revoked["user_id"], revoked.get("channel_id")
+                )
+            logger.info(
+                "Google authorization validation completed: checked=%s refreshed=%s "
+                "revoked=%s missing_refresh_token=%s transient_failures=%s",
+                revocation_result.get("checked", 0),
+                revocation_result.get("refreshed", 0),
+                len(revocation_result.get("revoked", [])),
+                revocation_result.get("missing_refresh_token", 0),
+                revocation_result.get("transient_failures", 0),
+            )
+        except Exception:
+            logger.exception("Google authorization validation pass failed")
+
+        interval = min(
+            24 * 60 * 60,
+            max(3600, int(os.getenv("GOOGLE_REVOCATION_CHECK_INTERVAL_SECONDS", "86400"))),
+        )
+        await asyncio.sleep(interval)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Chat reception belongs to the server process, not to dashboard/OBS clients.
-    await chat_hub.start_all_connected_users()
+    lifecycle_task = asyncio.create_task(
+        _youtube_data_lifecycle_loop(), name="youtube-data-lifecycle"
+    )
+    memory_retention_task = asyncio.create_task(
+        _youtube_memory_retention_loop(), name="youtube-memory-retention"
+    )
     try:
+        await chat_hub.start_all_connected_users()
         yield
     finally:
+        lifecycle_task.cancel()
+        memory_retention_task.cancel()
+        await asyncio.gather(lifecycle_task, memory_retention_task, return_exceptions=True)
         await chat_hub.shutdown()
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 @app.middleware("http")
 async def require_current_legal_acceptance(request: Request, call_next):
     path = request.url.path
-    public_paths = ("/legal/", "/privacy", "/terms", "/data-deletion", "/static/")
-    oauth_callbacks = ("/auth/callback/google", "/auth/twitch/callback", "/auth/nightbot/callback")
-    if path.startswith(public_paths) or path in oauth_callbacks or path == "/auth/logout":
-        return await call_next(request)
-    user_id = request.session.get("user_id")
-    if user_id:
+    public_exact = {
+        "/", "/privacy", "/terms", "/data-deletion",
+        "/legal/consent", "/legal/accept", "/auth/login/google",
+        "/auth/login/twitch", "/auth/login/nightbot", "/auth/callback/google",
+        "/auth/twitch/callback", "/auth/nightbot/callback", "/auth/logout",
+        "/nightbot",
+    }
+    public_prefixes = ("/legal/", "/static/", "/chat/overlay/")
+    if path in public_exact or path.startswith(public_prefixes):
+        response = await call_next(request)
+    else:
+        user_id = request.session.get("user_id")
+        if not user_id:
+            if path.startswith("/api/") or path.startswith("/chat/api/"):
+                return JSONResponse({"error": "Authentication required"}, status_code=401)
+            return RedirectResponse(url=f"/?next={path}", status_code=303)
+
         db = SessionLocal()
         try:
-            accepted = user_has_current_acceptance(db, int(user_id))
+            account_exists = db.query(User.id).filter(User.id == int(user_id)).first() is not None
+            accepted = account_exists and user_has_current_acceptance(db, int(user_id))
         finally:
             db.close()
+        if not account_exists:
+            request.session.clear()
+            return RedirectResponse("/", status_code=303)
         if not accepted:
-            return RedirectResponse("/legal/consent", status_code=303)
-    return await call_next(request)
+            return RedirectResponse(f"/legal/consent?next={path}", status_code=303)
+        response = await call_next(request)
+
+    # Overlay pages contain bearer-link access. Avoid browser/proxy caching and
+    # prevent the secret URL from being sent as a referrer to other sites.
+    if path.startswith("/chat/overlay/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 # Install SessionMiddleware after the custom middleware so signed session data
@@ -86,6 +190,8 @@ async def require_current_legal_acceptance(request: Request, call_next):
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET"),
+    https_only=os.getenv("SESSION_HTTPS_ONLY", "true").lower() in {"1", "true", "yes"},
+    same_site="lax",
 )
 
 
@@ -93,6 +199,29 @@ app.include_router(auth_router)
 app.include_router(chat_router)
 
 Base.metadata.create_all(bind=engine)
+
+# Add the overlay-token digest column to existing SQLite databases. The column
+# is nullable so legacy rows can be migrated lazily without breaking startup.
+with engine.begin() as connection:
+    overlay_columns = {
+        row[1] for row in connection.exec_driver_sql(
+            "PRAGMA table_info(chat_overlay_tokens)"
+        ).fetchall()
+    }
+    if "token_hash" not in overlay_columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE chat_overlay_tokens ADD COLUMN token_hash VARCHAR(64)"
+        )
+    connection.exec_driver_sql(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_chat_overlay_tokens_token_hash "
+        "ON chat_overlay_tokens (token_hash)"
+    )
+
+# Remove legacy membership-derived queue-priority storage. Queue order is now
+# controlled only by the creator through the existing manual queue controls.
+with engine.begin() as connection:
+    connection.exec_driver_sql("DROP TABLE IF EXISTS queue_entry_priorities")
+    connection.exec_driver_sql("DROP TABLE IF EXISTS queue_priority_settings")
 
 
 def _encrypt_legacy_nightbot_tokens():
@@ -315,8 +444,17 @@ async def delete_account(
 # Dashboard
 # -------------------------
 
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 def home(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="home.html",
+        context={"current_user": get_current_user(request)},
+    )
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard(request: Request):
 
     current_user = get_current_user(request)
 
@@ -439,9 +577,6 @@ async def nightbot(
     chatter = parse_nightbot_header(nightbot_user)
     creator_name = channel.get("name") or channel.get("displayName") or creator_name
     chatter_name = chatter.get("name") or chatter.get("displayName") or chatter_name
-    chatter_provider = (chatter.get("provider") or "").lower()
-    chatter_provider_id = chatter.get("providerId") or chatter.get("provider_id")
-
     if not creator_name or not chatter_name:
         return Response(
             content="Missing Nightbot user/channel.",
@@ -477,8 +612,6 @@ async def nightbot(
         response = bot.process(
             username=chatter_name,
             message=message,
-            chatter_provider=chatter_provider,
-            chatter_provider_id=chatter_provider_id,
         )
 
     finally:
@@ -507,7 +640,7 @@ def register(
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.post("/join")
@@ -531,7 +664,7 @@ def join(
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.post("/remove")
@@ -661,7 +794,7 @@ def complete(request: Request):
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.post("/open")
@@ -677,7 +810,7 @@ def open_queue(request: Request):
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.post("/close")
@@ -693,7 +826,7 @@ def close_queue(request: Request):
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 # -------------------------
 # Party Size Controls
@@ -716,7 +849,7 @@ def increase_party(request: Request):
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.post("/party/decrease")
@@ -736,7 +869,7 @@ def decrease_party(request: Request):
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 # -------------------------
 # Queue
@@ -1171,7 +1304,6 @@ def settings_page(request: Request):
             "title": "Settings",
             "current_user": current_user,
             "settings": settings.get_all(),
-            "priority_settings": PriorityService.get_settings(db, current_user.id),
         }
     )
 
@@ -1226,40 +1358,6 @@ def save_settings(
         status_code=303
     )
 
-
-
-@app.post("/settings/priority")
-def save_priority_settings(
-    request: Request,
-    priority_enabled: str = Form("0"),
-    priority_t3: int = Form(1),
-    priority_t2: int = Form(2),
-    priority_youtube_member: int = Form(3),
-    priority_t1: int = Form(4),
-):
-    current_user = get_current_user(request)
-    if current_user is None:
-        return RedirectResponse("/login", status_code=302)
-    ranks = {
-        "twitch_t3": priority_t3,
-        "twitch_t2": priority_t2,
-        "youtube_member": priority_youtube_member,
-        "twitch_t1": priority_t1,
-    }
-    db = SessionLocal()
-    try:
-        try:
-            saved = PriorityService.save_settings(
-                db, current_user.id, priority_enabled == "1", ranks
-            )
-        except (ValueError, TypeError):
-            return RedirectResponse("/settings?priority_error=rank", status_code=303)
-        user = db.query(User).filter(User.id == current_user.id).first()
-        if user is not None:
-            QueueService(db, user).reorder_by_priority(saved["ranks"], saved["enabled"])
-    finally:
-        db.close()
-    return RedirectResponse("/settings?saved=priority", status_code=303)
 
 
 @app.post("/settings/appearance")
@@ -1478,7 +1576,7 @@ def populate_test_queue(request: Request):
 
     db.close()
 
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dashboard", status_code=303)
 
 # -------------------------
 # Moderators

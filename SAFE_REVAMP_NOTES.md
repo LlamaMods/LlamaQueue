@@ -7,17 +7,15 @@ This build starts from the supplied unified-chat-console revamp ZIP.
 - The existing `QueueEntry` model in `database/models.py` is unchanged.
 - The original registration, history, default command, moderator, Nightbot service, queue database helper, and queue access helper files are unchanged from the original source archive.
 - Existing queue command names and moderator actions remain available.
-- The queue service and `!join` handler now accept optional priority metadata. Calls without verified priority continue to use the original FIFO behavior.
-- Priority data is stored in a separate additive `queue_entry_priorities` table. No existing queue columns are altered.
 - Manual queue movement, removal, lobby completion, and normal standard-viewer FIFO behavior remain supported.
-- Nightbot header parsing now supports Nightbot's documented key=value headers (and JSON fallback) so a viewer's provider ID can be matched without relying on display-name similarity.
+- Nightbot header parsing supports Nightbot's documented key=value headers (and JSON fallback) so a viewer's provider ID can be matched without relying on display-name similarity.
 
 ## Added features
 - Website-wide colors, fonts, sizing, corner radius, and density settings.
 - Responsive site shell and mobile layout styling.
 - Unified Twitch/YouTube chat dashboard and OBS overlay.
 - Compact subscription tier/member and tenure badges in dashboard chat and OBS overlay.
-- Separate subscription priority categories with editable ranks.
+- Creator-controlled manual queue ordering; platform memberships and tenure are display-only and never determine placement.
 - Verified platform identity cache populated from live chat.
 - Twitch tier lookup using the official subscriptions API.
 - YouTube member recognition and membership milestone tenure where the stream provides it.
@@ -40,3 +38,9 @@ Priority is based on subscription category, not tenure. Standard viewers remain 
 
 ## Website appearance presets
 Settings → Website appearance now has three independent preset slots (Save 1, Save 2, Save 3). Each stores the current color palette, font, font size, corner radius, and spacing density. Loading a preset immediately applies it to the site. These slots only store website appearance settings.
+
+
+## Queue priority compliance update
+- New queue entries are appended in FIFO order regardless of platform membership or subscription status.
+- Creators retain manual queue movement controls in the queue dashboard.
+- Legacy platform-derived priority metadata and tier-ranking settings are dropped at application startup.
