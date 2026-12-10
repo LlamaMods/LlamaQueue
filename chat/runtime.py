@@ -754,6 +754,7 @@ class ChatHub:
                                 "sub": "sub", "resub": "resub", "sub_gift": "sub_gift",
                                 "community_sub_gift": "community_sub_gift", "raid": "raid",
                                 "charity_donation": "charity_donation",
+                                "watch_streak": "watch_streak",
                             }.get(notice)
                             detail_source = event.get(nested_key, {}) if nested_key else {}
                             if not isinstance(detail_source, dict):
