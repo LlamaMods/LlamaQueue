@@ -216,10 +216,7 @@
         </nav>
 
         <div class="sidebar-spacer"></div>
-        <button type="button" id="install-llamaqueue" class="sidebar-install" hidden>
-            <span class="nav-icon" aria-hidden="true">⬇️</span>
-            <span class="nav-text">Install app</span>
-        </button>
+        <button type="button" id="install-llamaqueue" class="sidebar-install" hidden>Install app</button>
 
         <div class="sidebar-divider"></div>
 
@@ -468,7 +465,7 @@ restoreSidebarState();
 <script src="/static/js/i18n.js" defer></script>
 <script>
 if ("serviceWorker" in navigator) window.addEventListener("load",()=>navigator.serviceWorker.register("/static/sw.js").catch(()=>{}));
-let llamaInstallPrompt=null;window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();llamaInstallPrompt=event;const button=document.getElementById("install-llamaqueue");if(button)button.hidden=false;});document.addEventListener("click",async event=>{const button=event.target.closest?.("#install-llamaqueue");if(!button||!llamaInstallPrompt)return;llamaInstallPrompt.prompt();await llamaInstallPrompt.userChoice;llamaInstallPrompt=null;button.hidden=true;});
+let llamaInstallPrompt=null;window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();llamaInstallPrompt=event;const button=document.getElementById("install-llamaqueue");if(button)button.hidden=false;});document.addEventListener("click",async event=>{if(event.target?.id!=="install-llamaqueue"||!llamaInstallPrompt)return;llamaInstallPrompt.prompt();await llamaInstallPrompt.userChoice;llamaInstallPrompt=null;event.target.hidden=true;});
 </script>
 </body>
 
