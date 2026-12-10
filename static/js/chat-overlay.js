@@ -59,7 +59,16 @@
                 labels.filter(label=>! /^(owner|moderator)$/i.test(String(label))).slice(0,5).forEach(label=>{const tag=document.createElement('span');tag.className='chat-user-badge';tag.textContent=String(label).replace(/[^a-z0-9 _-]/gi,'').slice(0,24);meta.append(tag);});
             }
         }
-        meta.append(time);content.append(meta,text);row.append(badge,content);list.append(row);
+        meta.append(time);
+        if(message.reply&&(message.reply.parent_user_name||message.reply.parent_message_body)){
+            const reply=document.createElement('div');reply.className='chat-reply-context';
+            const label=document.createElement('div');label.className='chat-reply-label';
+            label.textContent=`↳ Replying to ${message.reply.parent_user_name||message.reply.parent_user_login||'a viewer'}`;
+            const parentText=document.createElement('div');parentText.className='chat-reply-parent';
+            parentText.textContent=message.reply.parent_message_body||'Original message unavailable';
+            reply.append(label,parentText);content.append(reply);
+        }
+        content.append(meta,text);row.append(badge,content);list.append(row);
         // OBS has less vertical room than the dashboard: cap it at eight rows.
         while(list.querySelectorAll('.chat-message').length>appearance.maxMessages){
             list.querySelector('.chat-message')?.remove();

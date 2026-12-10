@@ -14,6 +14,7 @@
     <header class="topbar">
       <a class="wordmark" href="/" aria-label="LlamaQueue home">LlamaQueue <span>ALPHA</span></a>
       <nav aria-label="Main navigation">
+        <a href="/about">About</a>
         <a href="/privacy">Privacy</a>
         <a href="/terms">Terms</a>
         {% if current_user %}<a class="nav-cta" href="/dashboard">Open dashboard</a>{% else %}<a class="nav-cta" href="#sign-in">Sign in</a>{% endif %}
@@ -68,7 +69,17 @@
       </section>
     </main>
 
-    <footer><span>© LlamaQueue · An independently operated project</span><div><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a><a href="/data-deletion">Data &amp; Account Deletion</a><a href="/contact">Contact</a></div></footer>
+    <footer>
+      <div class="footer-recognition" style="display:flex;justify-content:center;align-items:center;gap:12px 26px;flex-wrap:wrap;width:100%;margin-bottom:14px;">
+        <strong style="color:var(--text);letter-spacing:.04em;">© LLAMAQUEUE</strong>
+        <a href="/about#pocketjon" style="display:flex;flex-direction:column;align-items:center;text-decoration:none;line-height:1.3;">
+          <strong style="color:var(--green2);letter-spacing:.04em;">POCKETJON APPROVED™</strong>
+          <small style="color:var(--muted);font-size:.7rem;">HONORARY TESTER DEVELOPER</small>
+        </a>
+      </div>
+      <span>© LlamaQueue · An independently operated project</span>
+      <div><a href="/about">About</a><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a><a href="/data-deletion">Data &amp; Account Deletion</a><a href="/contact">Contact</a></div>
+    </footer>
   </div>
 </body>
 </html>

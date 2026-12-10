@@ -24,6 +24,36 @@
 
     </div>
 
+    <section class="analytics-card" style="margin:22px 0;padding:22px;">
+        <div class="card-header" style="display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap;">
+            <div>
+                <h2>💬 Omni Message Activity</h2>
+                <p>Messages received by LlamaQueue from Twitch and YouTube, plus messages successfully sent through Omni.</p>
+            </div>
+            <form method="get" action="/statistics" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;">
+                <label>From <input type="date" name="start" value="{{ message_start }}"></label>
+                <label>To <input type="date" name="end" value="{{ message_end }}"></label>
+                <button type="submit" class="chat-link-button">Apply dates</button>
+            </form>
+        </div>
+        <div class="stats-grid" style="margin-top:18px;">
+            <div class="stat-card primary"><div class="stat-content"><span class="stat-label">Total Received</span><h2>{{ "{:,}".format(message_counts.total_received) }}</h2><small>Twitch + YouTube · selected dates</small></div></div>
+            <div class="stat-card" style="border-top:3px solid #9146ff;"><div class="stat-content"><span class="stat-label">Twitch Received</span><h2>{{ "{:,}".format(message_counts.twitch) }}</h2><small>Incoming Twitch chat messages</small></div></div>
+            <div class="stat-card" style="border-top:3px solid #e62117;"><div class="stat-content"><span class="stat-label">YouTube Received</span><h2>{{ "{:,}".format(message_counts.youtube) }}</h2><small>Incoming YouTube live chat messages</small></div></div>
+            <div class="stat-card info"><div class="stat-content"><span class="stat-label">Sent Through Omni</span><h2>{{ "{:,}".format(message_counts.total_sent) }}</h2><small>{{ "{:,}".format(message_counts.sent_twitch) }} Twitch · {{ "{:,}".format(message_counts.sent_youtube) }} YouTube</small></div></div>
+        </div>
+        <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border-color, rgba(127,127,127,.25));">
+            <strong>All-time totals</strong>
+            <p style="margin:8px 0 0;">
+                Received: <strong>{{ "{:,}".format(all_time_message_counts.total_received) }}</strong>
+                (Twitch {{ "{:,}".format(all_time_message_counts.twitch) }} · YouTube {{ "{:,}".format(all_time_message_counts.youtube) }})
+                <span style="margin-left:10px;">Sent through Omni: <strong>{{ "{:,}".format(all_time_message_counts.total_sent) }}</strong>
+                (Twitch {{ "{:,}".format(all_time_message_counts.sent_twitch) }} · YouTube {{ "{:,}".format(all_time_message_counts.sent_youtube) }})</span>
+            </p>
+        </div>
+        <small style="display:block;margin-top:12px;opacity:.75;">Tracking begins when this update is deployed. Earlier messages cannot be reconstructed. Daily totals persist across restarts; message text is not stored in these statistics. Existing 60-message display limits do not affect these totals.</small>
+    </section>
+
 
     <!-- ============================= -->
     <!-- Overview Cards -->

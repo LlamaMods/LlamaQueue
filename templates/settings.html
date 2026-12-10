@@ -86,13 +86,14 @@
       </div>
       <div class="appearance-preset-grid">
         {% for slot in [1, 2, 3] %}
-        <article class="appearance-preset-card">
-          <strong>Save {{ slot }}</strong>
-          <span class="appearance-preset-status" id="appearance-preset-status-{{ slot }}">Checking save…</span>
+        <article class="appearance-preset-card" id="appearance-preset-card-{{ slot }}">
+          <div class="appearance-preset-card-heading"><strong>Appearance {{ slot }}</strong><span class="appearance-preset-status" id="appearance-preset-status-{{ slot }}">Checking save…</span></div>
+          <div class="appearance-preset-swatches" id="appearance-preset-swatches-{{ slot }}" aria-label="Saved color preview"></div>
           <label class="field"><span>Preset name</span><input type="text" id="appearance-preset-name-{{ slot }}" maxlength="80" value="Appearance {{ slot }}" placeholder="Name this design"></label>
           <div class="appearance-preset-actions">
             <button type="button" class="secondary-button" data-appearance-save="{{ slot }}">Save current look</button>
             <button type="button" class="primary-button" data-appearance-load="{{ slot }}" disabled>Load this look</button>
+            <button type="button" class="text-button appearance-preset-delete" data-appearance-delete="{{ slot }}" hidden>Delete saved look</button>
           </div>
         </article>
         {% endfor %}

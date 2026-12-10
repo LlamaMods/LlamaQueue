@@ -2,7 +2,7 @@
 
 {% block content %}
 
-<div class="page-shell moderators-page container">
+<div class="page-shell moderators-page container moderator-maintenance-mode">
 
     <h1>🛡 Moderator Management</h1>
 
@@ -414,6 +414,78 @@
 
         </div>
 
+    </div>
+
+
+    <style>
+        .moderator-maintenance-mode {
+            position: relative;
+            isolation: isolate;
+        }
+
+        .moderator-maintenance-overlay {
+            position: absolute;
+            inset: 0;
+            z-index: 100;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 2rem;
+            background: rgba(235, 238, 242, 0.76);
+            -webkit-backdrop-filter: grayscale(1) blur(1px);
+            backdrop-filter: grayscale(1) blur(1px);
+            border-radius: 12px;
+            text-align: center;
+            cursor: not-allowed;
+        }
+
+        .moderator-maintenance-notice {
+            width: min(100%, 620px);
+            padding: 2.5rem;
+            border: 1px solid rgba(100, 110, 125, 0.25);
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.96);
+            box-shadow: 0 16px 48px rgba(20, 28, 40, 0.16);
+            color: #303846;
+        }
+
+        .moderator-maintenance-notice .maintenance-icon {
+            margin-bottom: 0.75rem;
+            font-size: 2.5rem;
+        }
+
+        .moderator-maintenance-notice h2 {
+            margin: 0 0 0.75rem;
+            font-size: clamp(1.4rem, 3vw, 1.9rem);
+        }
+
+        .moderator-maintenance-notice p {
+            margin: 0;
+            color: #596474;
+            line-height: 1.6;
+        }
+
+        .moderator-maintenance-notice .maintenance-status {
+            display: inline-block;
+            margin-bottom: 1rem;
+            padding: 0.35rem 0.75rem;
+            border-radius: 999px;
+            background: #e9edf2;
+            color: #4b5563;
+            font-size: 0.8rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+        }
+    </style>
+
+    <div class="moderator-maintenance-overlay" role="alert" aria-live="polite">
+        <div class="moderator-maintenance-notice">
+            <div class="maintenance-icon" aria-hidden="true">🛠️</div>
+            <span class="maintenance-status">Under Maintenance</span>
+            <h2>Moderator Management is Under Maintenance</h2>
+            <p>We're working on this area. Moderator management is temporarily unavailable. Please check back soon.</p>
+        </div>
     </div>
 
 </div>

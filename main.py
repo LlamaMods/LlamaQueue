@@ -29,7 +29,7 @@ from database.models import CommandMapping
 from database.session import Base, engine, SessionLocal
 from database.session import SessionLocal
 from services.user_resolver import get_creator_from_nightbot
-from chat.models import AppearancePreset, ChatConnection, YouTubeDataLifecycle
+from chat.models import AppearancePreset, ChatConnection, YouTubeDataLifecycle, ChatMessageDailyCount
 from urllib.parse import parse_qs
 
 from services.history_service import HistoryService
@@ -146,7 +146,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 async def require_current_legal_acceptance(request: Request, call_next):
     path = request.url.path
     public_exact = {
-        "/", "/contact", "/privacy", "/terms", "/data-deletion",
+        "/", "/about", "/contact", "/privacy", "/terms", "/data-deletion",
         "/legal/consent", "/legal/accept", "/auth/login/google",
         "/auth/login/twitch", "/auth/login/nightbot", "/auth/callback/google",
         "/auth/twitch/callback", "/auth/nightbot/callback", "/auth/logout",
@@ -327,6 +327,11 @@ def _legal_template(request: Request, name: str, **context):
 @app.get("/contact", response_class=HTMLResponse)
 def contact_page(request: Request):
     return _legal_template(request, "contact.html", title="Contact · LlamaQueue")
+
+
+@app.get("/about", response_class=HTMLResponse)
+def about_page(request: Request):
+    return _legal_template(request, "about.html", title="About LlamaQueue · Built for Creators")
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -1016,6 +1021,46 @@ def statistics_page(request: Request):
 
     stats = history.statistics()
 
+    # Message activity is tracked as per-account daily aggregates. Use UTC
+    # consistently with the ingestion workers so date boundaries are stable.
+    from datetime import date, timedelta, timezone
+    utc_today = datetime.now(timezone.utc).date()
+    end_raw = request.query_params.get("end") or utc_today.isoformat()
+    start_raw = request.query_params.get("start") or (utc_today - timedelta(days=29)).isoformat()
+    try:
+        start_date = date.fromisoformat(start_raw)
+        end_date = date.fromisoformat(end_raw)
+        if start_date > end_date:
+            raise ValueError("start date after end date")
+    except ValueError:
+        end_date = utc_today
+        start_date = end_date - timedelta(days=29)
+
+    count_keys = ("twitch", "youtube", "sent_twitch", "sent_youtube")
+    message_counts = {key: 0 for key in count_keys}
+    message_rows = db.query(ChatMessageDailyCount).filter(
+        ChatMessageDailyCount.user_id == current_user.id,
+        ChatMessageDailyCount.day >= start_date.isoformat(),
+        ChatMessageDailyCount.day <= end_date.isoformat(),
+    ).all()
+    for row in message_rows:
+        if row.platform in message_counts:
+            message_counts[row.platform] += row.count
+    message_counts["total_received"] = message_counts["twitch"] + message_counts["youtube"]
+    message_counts["total_sent"] = message_counts["sent_twitch"] + message_counts["sent_youtube"]
+
+    all_time_message_counts = {key: 0 for key in count_keys}
+    all_time_rows = db.query(ChatMessageDailyCount).filter_by(user_id=current_user.id).all()
+    for row in all_time_rows:
+        if row.platform in all_time_message_counts:
+            all_time_message_counts[row.platform] += row.count
+    all_time_message_counts["total_received"] = (
+        all_time_message_counts["twitch"] + all_time_message_counts["youtube"]
+    )
+    all_time_message_counts["total_sent"] = (
+        all_time_message_counts["sent_twitch"] + all_time_message_counts["sent_youtube"]
+    )
+
     response = templates.TemplateResponse(
         request=request,
         name="statistics.html",
@@ -1025,6 +1070,10 @@ def statistics_page(request: Request):
             "settings": creator_settings,
 
             "stats": stats,
+            "message_counts": message_counts,
+            "all_time_message_counts": all_time_message_counts,
+            "message_start": start_date.isoformat(),
+            "message_end": end_date.isoformat(),
         }
     )
 
@@ -1470,7 +1519,8 @@ def list_appearance_presets(request: Request):
         return JSONResponse({"slots": [
             {"slot": slot, "saved": slot in saved,
              "name": saved[slot].name if slot in saved else "",
-             "updated_at": saved[slot].updated_at.isoformat() if slot in saved and saved[slot].updated_at else None}
+             "updated_at": saved[slot].updated_at.isoformat() if slot in saved and saved[slot].updated_at else None,
+             "colors": _appearance_preview_colors(saved[slot].settings_json) if slot in saved else []}
             for slot in (1, 2, 3)
         ]})
     finally:
@@ -1501,6 +1551,33 @@ async def save_appearance_preset(slot: int, request: Request):
         return JSONResponse({"ok": True, "slot": slot, "name": row.name})
     finally:
         db.close()
+
+
+@app.delete("/api/appearance-presets/{slot}")
+def delete_appearance_preset(slot: int, request: Request):
+    current_user = get_current_user(request)
+    if current_user is None:
+        return JSONResponse({"error": "Authentication required"}, status_code=401)
+    if slot not in (1, 2, 3):
+        return JSONResponse({"error": "Choose preset 1, 2, or 3."}, status_code=400)
+    db = SessionLocal()
+    try:
+        row = db.query(AppearancePreset).filter_by(user_id=current_user.id, slot=slot).first()
+        if row is None:
+            return JSONResponse({"error": "That appearance slot is already empty."}, status_code=404)
+        db.delete(row)
+        db.commit()
+        return JSONResponse({"ok": True, "slot": slot})
+    finally:
+        db.close()
+
+
+def _appearance_preview_colors(settings_json):
+    try:
+        values = json.loads(settings_json or "{}")
+        return [values.get(key, APPEARANCE_DEFAULTS[key]) for key in APPEARANCE_PRESET_FIELDS[:8]]
+    except Exception:
+        return []
 
 
 @app.post("/api/appearance-presets/{slot}/load")

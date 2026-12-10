@@ -333,3 +333,15 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   /* Queue/history tables are intentionally wider than a phone; scroll inside the card. */
   .card, .history-card { overflow-x: auto; overscroll-behavior-x: contain; }
 }
+
+/* Saved appearance slots: clear previews and safe overwrite/delete actions. */
+.appearance-preset-card { transition:border-color .18s ease, box-shadow .18s ease; }
+.appearance-preset-card.is-saved { border-color:color-mix(in srgb, var(--accent-color) 42%, var(--border-color)); }
+.appearance-preset-card-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px; }
+.appearance-preset-card-heading strong { font-size:1.02rem; }
+.appearance-preset-status { line-height:1.35; }
+.appearance-preset-swatches { display:flex; align-items:center; gap:6px; min-height:22px; }
+.appearance-preset-swatch { display:block; width:23px; height:23px; border:1px solid rgba(127,127,127,.45); border-radius:7px; box-shadow:inset 0 0 0 1px rgba(255,255,255,.08); }
+.appearance-preset-delete { width:100%; color:var(--muted-text-color); text-align:center; }
+.appearance-preset-delete:hover { color:#e16b6b; }
+.appearance-preset-actions button:disabled { opacity:.58; cursor:wait; }

@@ -11,7 +11,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from auth.dependencies import get_current_user
-from chat.models import ChatConnection, ChatOverlayToken, ChatAppearance, ChatIdentity, ChatResumeCursor, YouTubeDataLifecycle
+from chat.models import ChatConnection, ChatOverlayToken, ChatAppearance, ChatIdentity, ChatResumeCursor, YouTubeDataLifecycle, increment_chat_message_daily_count
 from chat.runtime import chat_hub
 from chat.security import decrypt_token, encrypt_token
 from auth.google import oauth as google_oauth
@@ -336,6 +336,11 @@ async def save_chat_appearance(request: Request):
         return JSONResponse(clean)
     finally:
         db.close()
+
+
+def _record_sent_message(db, user_id: int, platform: str):
+    increment_chat_message_daily_count(db, user_id, f"sent_{platform}")
+    db.commit()
 
 
 @router.post("/chat/api/send")

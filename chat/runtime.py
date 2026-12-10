@@ -12,7 +12,7 @@ from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
-from chat.models import ChatConnection, ChatIdentity
+from chat.models import ChatConnection, ChatIdentity, increment_chat_message_daily_count
 from chat.security import decrypt_token, encrypt_token
 from database.session import SessionLocal
 from database.models import LegalAcceptance
@@ -86,8 +86,21 @@ class ChatHub:
                     continue
             self.messages[account_id] = kept
 
+    def _increment_message_count(self, user_id: int, platform: str):
+        """Persist an aggregate count without retaining chat message content."""
+        db = SessionLocal()
+        try:
+            increment_chat_message_daily_count(db, user_id, platform)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("Unable to persist %s chat message count for user %s", platform, user_id)
+        finally:
+            db.close()
+
     async def publish(self, user_id: int, message: dict[str, Any]):
-        if message.get("platform") == "youtube":
+        platform = message.get("platform")
+        if platform == "youtube":
             try:
                 published = datetime.fromisoformat(
                     str(message.get("timestamp")).replace("Z", "+00:00")
@@ -99,6 +112,8 @@ class ChatHub:
             except (TypeError, ValueError):
                 # Do not retain YouTube API Data without a verifiable age.
                 return
+        if platform in {"twitch", "youtube"} and message.get("count_as_message", not message.get("event", False)):
+            await asyncio.to_thread(self._increment_message_count, user_id, platform)
         self.prune_expired_youtube_messages(user_id)
         # Keep the most recent 300 messages for Omni scrollback. The browser
         # viewport is independent; it can show the latest messages while older
@@ -507,7 +522,6 @@ class ChatHub:
             ("channel.bits.use", "1", {"broadcaster_user_id": broadcaster_id}),
             ("channel.raid", "1", {"to_broadcaster_user_id": broadcaster_id}),
             ("channel.subscribe", "1", {"broadcaster_user_id": broadcaster_id}),
-            ("channel.subscription.end", "1", {"broadcaster_user_id": broadcaster_id}),
             ("channel.subscription.gift", "1", {"broadcaster_user_id": broadcaster_id}),
             ("channel.subscription.message", "1", {"broadcaster_user_id": broadcaster_id}),
             ("channel.ad_break.begin", "1", {"broadcaster_user_id": broadcaster_id}),
@@ -697,6 +711,10 @@ class ChatHub:
                             continue
                         event = packet.get("payload", {}).get("event", {})
                         subscription_type = packet.get("metadata", {}).get("subscription_type")
+                        # Subscription expirations are intentionally silent in creator chat.
+                        # Do not surface churn notifications or let the generic event fallback do so.
+                        if subscription_type == "channel.subscription.end":
+                            continue
                         if subscription_type == "channel.chat.message_delete":
                             await self.mark_deleted(user_id, "twitch", event.get("message_id"), event.get("moderator_user_name"))
                             continue
@@ -899,6 +917,19 @@ class ChatHub:
                             "text": text,
                             "timestamp": message.get("sent_at") or datetime.now(timezone.utc).isoformat(),
                             "color": event.get("color"),
+                            # Twitch supplies authoritative reply context on the EventSub message.
+                            # Keep it structured so dashboard and OBS can render it consistently.
+                            "reply": ({
+                                "parent_message_id": event.get("reply", {}).get("parent_message_id"),
+                                "parent_message_body": event.get("reply", {}).get("parent_message_body"),
+                                "parent_user_id": event.get("reply", {}).get("parent_user_id"),
+                                "parent_user_name": event.get("reply", {}).get("parent_user_name"),
+                                "parent_user_login": event.get("reply", {}).get("parent_user_login"),
+                                "thread_message_id": event.get("reply", {}).get("thread_message_id"),
+                                "thread_user_id": event.get("reply", {}).get("thread_user_id"),
+                                "thread_user_name": event.get("reply", {}).get("thread_user_name"),
+                                "thread_user_login": event.get("reply", {}).get("thread_user_login"),
+                            } if isinstance(event.get("reply"), dict) else None),
                             "badges": badge_labels,
                             "badge_icons": [item["url"] for item in badge_items if item.get("url")],
                             "badge_items": badge_items,
@@ -912,6 +943,7 @@ class ChatHub:
                             "tenure_badge": self._tenure_badge(identity.get("tenure_months")),
                             "moderator": bool({"moderator", "lead_moderator"} & badge_sets),
                             "lead_moderator": "lead_moderator" in badge_sets,
+                            "count_as_message": True,
                             "broadcaster": "broadcaster" in badge_sets,
                             "vip": "vip" in badge_sets,
                         })

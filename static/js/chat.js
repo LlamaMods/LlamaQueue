@@ -325,7 +325,20 @@
             if (message.vip && !labels.some(label => /^vip$/i.test(label))) labels.push('VIP');
             labels.slice(0, 6).forEach(label => { const tag = document.createElement('span'); tag.className = 'chat-user-badge'; tag.textContent = String(label).replace(/[^a-z0-9 _-]/gi,'').slice(0,32); meta.append(tag); });
         }
-        meta.append(time); content.append(meta, text);
+        meta.append(time);
+        if (message.reply && (message.reply.parent_user_name || message.reply.parent_message_body)) {
+            const reply = document.createElement('div');
+            reply.className = 'chat-reply-context';
+            const label = document.createElement('div');
+            label.className = 'chat-reply-label';
+            label.textContent = `↳ Replying to ${message.reply.parent_user_name || message.reply.parent_user_login || 'a viewer'}`;
+            const parentText = document.createElement('div');
+            parentText.className = 'chat-reply-parent';
+            parentText.textContent = message.reply.parent_message_body || 'Original message unavailable';
+            reply.append(label, parentText);
+            content.append(reply);
+        }
+        content.append(meta, text);
         const actions = document.createElement('div'); actions.className = 'chat-message-actions';
         const pin = document.createElement('button'); pin.type = 'button'; pin.className = 'chat-message-action chat-pin-chatter';
         const person = {key: row.dataset.userKey, platform: message.platform, userId: message.user_id || null, username: message.username || 'Viewer'};

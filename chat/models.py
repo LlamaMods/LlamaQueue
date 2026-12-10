@@ -1,6 +1,7 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.session import Base
@@ -100,3 +101,33 @@ class YouTubeDataLifecycle(Base):
         ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
     )
     last_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+
+class ChatMessageDailyCount(Base):
+    """Daily aggregate message totals; stores counts, never message content."""
+    __tablename__ = "chat_message_daily_counts"
+    __table_args__ = (UniqueConstraint("user_id", "platform", "day", name="uq_chat_message_daily_platform"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    platform: Mapped[str] = mapped_column(String(24), nullable=False)
+    day: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+def increment_chat_message_daily_count(db, user_id: int, platform: str):
+    """Atomically increment one per-account daily platform aggregate.
+
+    Only counts are stored; message text and user identity are never persisted here.
+    The application database is SQLite, so use its ON CONFLICT upsert to avoid
+    lost increments when Twitch and YouTube workers write concurrently.
+    """
+    day = datetime.now(timezone.utc).date().isoformat()
+    statement = sqlite_insert(ChatMessageDailyCount).values(
+        user_id=user_id, platform=platform, day=day, count=1
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=["user_id", "platform", "day"],
+        set_={"count": ChatMessageDailyCount.count + 1},
+    )
+    db.execute(statement)
