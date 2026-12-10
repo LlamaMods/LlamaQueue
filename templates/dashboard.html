@@ -208,13 +208,11 @@
 
                     </form>
 
-                    {% if settings.debug_mode %}
-                    <form action="/test_queue" method="post">
-                        <button>
+                    <form action="/test_queue" method="post" id="tester-test-queue-form" hidden>
+                        <button type="submit">
                           🧪 Populate Test Queue
                         </button>
                     </form>
-                    {% endif %}      
 
                 </div>
 
@@ -349,6 +347,35 @@ async function refreshDashboard(){
 
 }
 
+function renderPartyTable(table, players){
+
+    const headerRow = document.createElement("tr");
+
+    ["YouTube", "Player"].forEach(label => {
+        const headerCell = document.createElement("th");
+        headerCell.textContent = label;
+        headerRow.appendChild(headerCell);
+    });
+
+    const rows = [headerRow];
+
+    players.forEach(player => {
+        const row = document.createElement("tr");
+        const youtubeCell = document.createElement("td");
+        const playerCell = document.createElement("td");
+
+        youtubeCell.textContent = player.youtube ?? "";
+        playerCell.textContent = player.player || "Not Set";
+
+        row.appendChild(youtubeCell);
+        row.appendChild(playerCell);
+        rows.push(row);
+    });
+
+    table.replaceChildren(...rows);
+
+}
+
 function renderCurrentParty(players){
 
     const table =
@@ -361,12 +388,7 @@ function renderCurrentParty(players){
             "current-empty"
         );
 
-    table.innerHTML = `
-        <tr>
-            <th>YouTube</th>
-            <th>Player</th>
-        </tr>
-    `;
+    renderPartyTable(table, players);
 
     if(players.length === 0){
 
@@ -380,18 +402,8 @@ function renderCurrentParty(players){
     table.style.display = "table";
     empty.style.display = "none";
 
-    players.forEach(player=>{
-
-        table.innerHTML += `
-            <tr>
-                <td>${player.youtube}</td>
-                <td>${player.player || "Not Set"}</td>
-            </tr>
-        `;
-
-    });
-
 }
+
 function renderNextParty(players, remaining){
 
     const table =
@@ -409,35 +421,19 @@ function renderNextParty(players, remaining){
             "waiting-summary"
         );
 
-    table.innerHTML = `
-        <tr>
-            <th>YouTube</th>
-            <th>Player</th>
-        </tr>
-    `;
+    renderPartyTable(table, players);
 
     if (players.length === 0) {
 
-    table.style.display = "none";
-    empty.style.display = "block";
+        table.style.display = "none";
+        empty.style.display = "block";
 
-} else {
+    } else {
 
-    table.style.display = "table";
-    empty.style.display = "none";
+        table.style.display = "table";
+        empty.style.display = "none";
 
-    players.forEach(player => {
-
-        table.innerHTML += `
-            <tr>
-                <td>${player.youtube}</td>
-                <td>${player.player || "Not Set"}</td>
-            </tr>
-        `;
-
-    });
-
-}
+    }
 
     summary.textContent =
         remaining > 0

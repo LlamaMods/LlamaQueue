@@ -30,7 +30,7 @@ from database.session import Base, engine, SessionLocal
 from database.session import SessionLocal
 from services.user_resolver import get_creator_from_nightbot
 from chat.models import AppearancePreset, ChatConnection, YouTubeDataLifecycle, ChatMessageDailyCount
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from services.history_service import HistoryService
 from services.moderator_service import ModeratorService
@@ -182,6 +182,57 @@ async def require_current_legal_acceptance(request: Request, call_next):
         response.headers["Pragma"] = "no-cache"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.middleware("http")
+async def enforce_same_origin_for_session_mutations(request: Request, call_next):
+    """Reject cross-origin state changes made with an authenticated session."""
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.session.get("user_id"):
+        origin = request.headers.get("origin")
+        if not origin:
+            referer = request.headers.get("referer")
+            if referer:
+                try:
+                    ref = urlsplit(referer)
+                    origin = f"{ref.scheme}://{ref.netloc}"
+                except ValueError:
+                    origin = None
+        try:
+            parts = urlsplit(origin or "")
+            host = request.headers.get("host", "").lower()
+            same_origin = (
+                parts.scheme in {"http", "https"}
+                and parts.scheme.lower() == request.url.scheme.lower()
+                and bool(host)
+                and parts.netloc.lower() == host
+                and not parts.username
+                and not parts.password
+                and not parts.path
+                and not parts.query
+                and not parts.fragment
+            )
+        except ValueError:
+            same_origin = False
+        if not same_origin:
+            return JSONResponse({"error": "Request origin could not be verified."}, status_code=403)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def apply_browser_security_headers(request: Request, call_next):
+    """Apply baseline browser protections, including to auth/redirect responses."""
+    response = await call_next(request)
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "SAMEORIGIN",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+        "X-Permitted-Cross-Domain-Policies": "none",
+    }
+    for name, value in headers.items():
+        if name not in response.headers:
+            response.headers[name] = value
     return response
 
 

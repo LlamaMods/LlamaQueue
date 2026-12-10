@@ -2,6 +2,17 @@
     const list = document.getElementById('chat-message-list');
     const token = list?.dataset.overlayToken;
     if (!list || !token) return;
+
+    function isAllowedBadgeImageUrl(value) {
+        try {
+            const url = new URL(String(value || ''), window.location.href);
+            const host = url.hostname.toLowerCase();
+            const trustedHost = host === 'static-cdn.jtvnw.net' ||
+                host.endsWith('.ggpht.com') || host === 'ggpht.com' ||
+                host.endsWith('.googleusercontent.com') || host === 'googleusercontent.com';
+            return url.protocol === 'https:' && trustedHost && !url.username && !url.password;
+        } catch (_) { return false; }
+    }
     const defaults = {theme:'transparent',fontSize:16,fontFamily:'Arial, sans-serif',backgroundColor:'#111820',backgroundOpacity:78,textColor:'#f3f5f7',usernameColor:'#ffffff',twitchColor:'#9146ff',youtubeColor:'#e62117',showPlatform:true,showTimestamp:true,showUsername:true,showBadges:true,maxMessages:30,messageSpacing:7,messageRadius:8};
     let appearance = {...defaults};
     try { const node=document.getElementById('chat-appearance-json'); if(node) appearance={...defaults,...JSON.parse(node.textContent)}; } catch (_) {}
@@ -51,7 +62,7 @@
                 badgeItems.slice(0,8).forEach(item=>{
                     const src=typeof item==='string'?item:item?.url;
                     const label=String((typeof item==='object'&&(item.title||item.set_id))||'Platform badge').replace(/_/g,' ').replace(/\s+/g,' ').trim();
-                    if(/^https:\/\//i.test(String(src||''))){const icon=document.createElement('img');icon.className='chat-platform-badge-icon';icon.src=src;icon.alt=label;icon.title=label;icon.loading='lazy';icon.addEventListener('error',()=>{const tag=document.createElement('span');tag.className='chat-user-badge';tag.textContent=label;icon.replaceWith(tag);},{once:true});meta.append(icon);}
+                    if(isAllowedBadgeImageUrl(src)){const icon=document.createElement('img');icon.className='chat-platform-badge-icon';icon.src=src;icon.alt=label;icon.title=label;icon.loading='lazy';icon.addEventListener('error',()=>{const tag=document.createElement('span');tag.className='chat-user-badge';tag.textContent=label;icon.replaceWith(tag);},{once:true});meta.append(icon);}
                     else if(label!=='Platform badge'){const tag=document.createElement('span');tag.className='chat-user-badge';tag.textContent=label;meta.append(tag);}
                 });
             }else{

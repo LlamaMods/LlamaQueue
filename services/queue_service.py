@@ -49,13 +49,18 @@ class QueueService:
 
         return 0 if last is None else last.position + 1
 
-    def _renumber(self):
+    def _renumber(self, *, commit: bool = True):
+        """Normalize positions, optionally leaving the transaction to the caller."""
+        # Queue sessions disable autoflush. Flush pending deletes/updates first
+        # so the normalization query reflects the transaction's actual rows.
+        self.db.flush()
         players = self._query().all()
 
         for index, player in enumerate(players):
             player.position = index
 
-        self.db.commit()
+        if commit:
+            self.db.commit()
 
     # ==========================================================
     # Queue State
@@ -130,10 +135,8 @@ class QueueService:
             return False
 
         self.db.delete(player)
+        self._renumber(commit=False)
         self.db.commit()
-
-        self._renumber()
-
         return True
 
     def clear(self):
@@ -213,8 +216,8 @@ class QueueService:
                     players[index - 1].position,
                 )
 
+                self._renumber(commit=False)
                 self.db.commit()
-                self._renumber()
                 return True
 
         return False
@@ -235,8 +238,8 @@ class QueueService:
                     players[index + 1].position,
                 )
 
+                self._renumber(commit=False)
                 self.db.commit()
-                self._renumber()
                 return True
 
         return False
@@ -256,9 +259,8 @@ class QueueService:
 
         player.position = 0
 
+        self._renumber(commit=False)
         self.db.commit()
-        self._renumber()
-
         return True
 
     def move_to_position(self, youtube_name: str, new_position: int):
@@ -294,9 +296,8 @@ class QueueService:
 
         player.position = new_position
 
+        self._renumber(commit=False)
         self.db.commit()
-        self._renumber()
-
         return True
 
     # ==========================================================
@@ -355,9 +356,8 @@ class QueueService:
         for player in players:
             self.db.delete(player)
 
+        self._renumber(commit=False)
         self.db.commit()
-        self._renumber()
-
         return launched_players
 
     # ==========================================================

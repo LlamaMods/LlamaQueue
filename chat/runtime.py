@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import logging
 from collections import deque
 from datetime import datetime, timezone, timedelta
@@ -41,6 +42,9 @@ class ChatHub:
         self.youtube_backup_connect_requests: set[int] = set()
         self.twitch_badge_cache: dict[str, dict[str, str]] = {}
         self._lock = asyncio.Lock()
+        # Serialize task-map transitions so simultaneous page loads, reconnects,
+        # and disconnects cannot spawn duplicate platform workers.
+        self._worker_lock = asyncio.Lock()
 
     def prune_expired_youtube_messages(self, user_id: int | None = None, now=None):
         """Drop transient YouTube API chat data at the 30-day age limit."""
@@ -250,7 +254,69 @@ class ChatHub:
         for user_id in user_ids:
             await self.start_for_user(user_id)
 
+    def _load_platform_config(self, user_id: int, platform: str) -> dict | None:
+        """Reload one connected platform's credentials before a worker restart."""
+        db = SessionLocal()
+        try:
+            acceptance = db.query(LegalAcceptance).filter_by(user_id=user_id).first()
+            if not acceptance or acceptance.privacy_version != PRIVACY_POLICY_VERSION or acceptance.terms_version != TERMS_VERSION:
+                return None
+            row = db.query(ChatConnection).filter_by(user_id=user_id, platform=platform).first()
+            if row is None:
+                return None
+            return {
+                "access_token": decrypt_token(row.access_token),
+                "refresh_token": decrypt_token(row.refresh_token),
+                "expires_at": row.expires_at,
+                "platform_user_id": row.platform_user_id,
+                "platform_login": row.platform_login,
+                "platform_display_name": row.platform_display_name,
+            }
+        finally:
+            db.close()
+
+    async def _supervise_platform_worker(self, user_id: int, platform: str):
+        """Restart an unexpectedly exited platform worker using fresh DB credentials."""
+        delay = 5
+        while True:
+            try:
+                config = await asyncio.to_thread(self._load_platform_config, user_id, platform)
+                if not config:
+                    await self.set_status(user_id, platform, "Not connected")
+                    return
+
+                if platform == "youtube":
+                    if not config.get("platform_user_id"):
+                        await self.set_status(user_id, platform, "Connected · missing YouTube channel ID")
+                        return
+                    if not os.getenv("GOOGLE_CLIENT_ID") or not os.getenv("GOOGLE_CLIENT_SECRET"):
+                        await self.set_status(user_id, platform, "Missing Google OAuth configuration")
+                        return
+                    await self._youtube_worker(user_id, config, str(config["platform_user_id"]))
+                else:
+                    if not os.getenv("TWITCH_CLIENT_ID"):
+                        await self.set_status(user_id, platform, "Missing TWITCH_CLIENT_ID")
+                        return
+                    await self._twitch_worker(user_id, config)
+
+                # These workers are designed to run until cancellation. A normal
+                # return therefore means the connection ended unexpectedly.
+                logger.warning("%s chat worker exited unexpectedly for user %s", platform, user_id)
+                await self.set_status(user_id, platform, "Connection ended · reconnecting…")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("%s chat worker supervisor caught an unexpected failure for user %s", platform, user_id)
+                await self.set_status(user_id, platform, "Connection interrupted · reconnecting…")
+
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
     async def start_for_user(self, user_id: int):
+        async with self._worker_lock:
+            await self._start_for_user_locked(user_id)
+
+    async def _start_for_user_locked(self, user_id: int):
         db = SessionLocal()
         try:
             acceptance = db.query(LegalAcceptance).filter_by(user_id=user_id).first()
@@ -286,14 +352,14 @@ class ChatHub:
                     await self.set_status(user_id, "youtube", "Connected · missing YouTube channel ID")
                     continue
                 youtube_task = asyncio.create_task(
-                    self._youtube_worker(user_id, config, channel_id),
+                    self._supervise_platform_worker(user_id, "youtube"),
                     name=f"chat-youtube-{user_id}",
                 )
                 self.youtube_tasks_by_user[user_id] = youtube_task
                 self.tasks[key] = youtube_task
             else:
                 self.tasks[key] = asyncio.create_task(
-                    self._twitch_worker(user_id, config), name=f"chat-twitch-{user_id}"
+                    self._supervise_platform_worker(user_id, "twitch"), name=f"chat-twitch-{user_id}"
                 )
 
     async def clear_platform_data(self, user_id: int, platform: str):
@@ -322,7 +388,11 @@ class ChatHub:
                 self.clients.get(user_id, set()).discard(websocket)
 
     async def stop_for_user_platform(self, user_id: int, platform: str):
-        """Stop only this account's platform worker."""
+        """Stop only this account's platform worker without racing startup."""
+        async with self._worker_lock:
+            await self._stop_for_user_platform_locked(user_id, platform)
+
+    async def _stop_for_user_platform_locked(self, user_id: int, platform: str):
         if platform not in {"twitch", "youtube"}:
             return
         platform_tasks = set()

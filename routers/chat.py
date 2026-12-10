@@ -3,6 +3,8 @@ import json
 import secrets
 import asyncio
 import hashlib
+import time
+from collections import OrderedDict, deque
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
@@ -23,6 +25,79 @@ from legal_policy import PRIVACY_POLICY_VERSION, TERMS_VERSION
 
 router = APIRouter(tags=["Unified Chat"])
 templates = Jinja2Templates(directory="templates")
+
+
+# Small per-process limiter for authenticated Omni actions. This is intended to
+# prevent accidental rapid repeats, not to replace an edge/proxy DDoS limiter.
+_ACTION_REQUESTS = OrderedDict()
+_ACTION_REQUESTS_MAX_KEYS = 10_000
+_ACTION_LIMITS = {
+    "send": (8, 10),          # 8 sends per 10 seconds per account
+    "moderate": (10, 60),     # 10 moderation actions per minute per account
+}
+
+def _same_origin_request(request: Request) -> bool:
+    """Require a browser request origin matching the current application host."""
+    origin = request.headers.get("origin")
+    if not origin:
+        referer = request.headers.get("referer")
+        if referer:
+            try:
+                referer_parts = urlsplit(referer)
+                origin = f"{referer_parts.scheme}://{referer_parts.netloc}"
+            except ValueError:
+                return False
+    try:
+        parts = urlsplit(origin or "")
+        host = request.headers.get("host", "").lower()
+        return (
+            parts.scheme in {"http", "https"}
+            and parts.scheme.lower() == request.url.scheme.lower()
+            and bool(host)
+            and parts.netloc.lower() == host
+            and not parts.username
+            and not parts.password
+            and not parts.path
+            and not parts.query
+            and not parts.fragment
+        )
+    except ValueError:
+        return False
+
+def _action_rate_limited(user_id: int, action: str) -> int | None:
+    """Return retry-after seconds when an account exceeds an action limit."""
+    limit, window = _ACTION_LIMITS[action]
+    now = time.monotonic()
+    key = (int(user_id), action)
+    events = _ACTION_REQUESTS.get(key)
+    if events is None:
+        # Bound memory even if an attacker can create many authenticated
+        # accounts/sessions. The limiter is per-process and intentionally
+        # supplemented by edge-level limits in production.
+        if len(_ACTION_REQUESTS) >= _ACTION_REQUESTS_MAX_KEYS:
+            _ACTION_REQUESTS.popitem(last=False)
+        events = deque()
+        _ACTION_REQUESTS[key] = events
+    else:
+        _ACTION_REQUESTS.move_to_end(key)
+
+    while events and now - events[0] >= window:
+        events.popleft()
+    if len(events) >= limit:
+        return max(1, int(window - (now - events[0])))
+    events.append(now)
+    return None
+
+def _guard_chat_action(request: Request, user_id: int, action: str):
+    if not _same_origin_request(request):
+        return JSONResponse({"error": "Request origin could not be verified."}, status_code=403)
+    retry_after = _action_rate_limited(user_id, action)
+    if retry_after is not None:
+        return JSONResponse(
+            {"error": "You're doing that a little too quickly. Please wait a moment."},
+            status_code=429, headers={"Retry-After": str(retry_after)},
+        )
+    return None
 
 def _user(request: Request):
     return get_current_user(request)
@@ -348,10 +423,15 @@ async def send_chat_message(request: Request):
     user = _user(request)
     if user is None:
         return JSONResponse({"error": "Authentication required"}, status_code=401)
+    guard = _guard_chat_action(request, user.id, "send")
+    if guard is not None:
+        return guard
     try:
         payload = await request.json()
     except Exception:
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Expected a message object"}, status_code=400)
     message = str(payload.get("message", "")).strip()[:500]
     target = payload.get("target")
     if not message:
@@ -438,10 +518,15 @@ async def delete_chat_message(request: Request):
     user = _user(request)
     if user is None:
         return JSONResponse({"error": "Authentication required"}, status_code=401)
+    guard = _guard_chat_action(request, user.id, "moderate")
+    if guard is not None:
+        return guard
     try:
         payload = await request.json()
     except Exception:
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Expected a moderation object"}, status_code=400)
     platform = payload.get("platform")
     message_id = str(payload.get("message_id", ""))[:255]
     if platform not in {"twitch", "youtube"} or not message_id:
@@ -485,10 +570,15 @@ async def moderate_chat_user(request: Request):
     user = _user(request)
     if user is None:
         return JSONResponse({"error": "Authentication required"}, status_code=401)
+    guard = _guard_chat_action(request, user.id, "moderate")
+    if guard is not None:
+        return guard
     try:
         payload = await request.json()
     except Exception:
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Expected a moderation object"}, status_code=400)
     platform = payload.get("platform")
     platform_user_id = str(payload.get("user_id") or "")[:255]
     action = payload.get("action")
@@ -540,6 +630,31 @@ async def moderate_chat_user(request: Request):
 
 @router.websocket("/chat/ws")
 async def chat_websocket(websocket: WebSocket):
+    # This endpoint authenticates with the browser session cookie. Validate
+    # Origin before accepting to prevent cross-site WebSocket hijacking.
+    origin = websocket.headers.get("origin")
+    try:
+        parts = urlsplit(origin or "")
+        host = websocket.headers.get("host", "").lower()
+        websocket_scheme = websocket.url.scheme.lower()
+        expected_origin_scheme = {"ws": "http", "wss": "https"}.get(websocket_scheme)
+        same_origin = (
+            expected_origin_scheme is not None
+            and parts.scheme.lower() == expected_origin_scheme
+            and bool(host)
+            and parts.netloc.lower() == host
+            and not parts.username
+            and not parts.password
+            and not parts.path
+            and not parts.query
+            and not parts.fragment
+        )
+    except ValueError:
+        same_origin = False
+    if not same_origin:
+        await websocket.close(code=4403, reason="WebSocket origin could not be verified")
+        return
+
     user_id = websocket.session.get("user_id")
     if not user_id:
         await websocket.close(code=4401)

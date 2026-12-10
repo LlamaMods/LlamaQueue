@@ -1,6 +1,17 @@
 (() => {
     const list = document.getElementById('chat-message-list');
     if (!list) return;
+
+    function isAllowedBadgeImageUrl(value) {
+        try {
+            const url = new URL(String(value || ''), window.location.href);
+            const host = url.hostname.toLowerCase();
+            const trustedHost = host === 'static-cdn.jtvnw.net' ||
+                host.endsWith('.ggpht.com') || host === 'ggpht.com' ||
+                host.endsWith('.googleusercontent.com') || host === 'googleusercontent.com';
+            return url.protocol === 'https:' && trustedHost && !url.username && !url.password;
+        } catch (_) { return false; }
+    }
     const count = document.getElementById('chat-message-count');
     const liveState = document.getElementById('chat-live-state');
     const empty = document.getElementById('chat-empty');
@@ -305,7 +316,7 @@
                 const src = typeof item === 'string' ? item : item?.url;
                 const label = String((typeof item === 'object' && (item.title || item.set_id)) || 'Platform badge')
                     .replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
-                if (/^https:\/\//i.test(String(src || ''))) {
+                if (isAllowedBadgeImageUrl(src)) {
                     const icon = document.createElement('img'); icon.className='chat-platform-badge-icon'; icon.src=src;
                     icon.alt=label; icon.title=label; icon.loading='lazy';
                     // A missing CDN image should degrade to a clean text badge, not a broken icon.
@@ -462,6 +473,7 @@
         const run = Date.now();
         [
             {id:`preview-t1-${run}`,platform:'twitch',user_id:'preview-t1',username:'TrailBoss42',text:'Howdy folks! Chat is looking mighty fine.',timestamp:new Date().toISOString(),subscription_badge:'T1',tenure_badge:'1Y',badges:[],moderator:false},
+            {id:`preview-pocketjon-${run}`,platform:'youtube',user_id:'preview-pocketjon',username:'PocketJon',text:'Well look at that — unified chat is bringing everyone together!',timestamp:new Date().toISOString(),verified:true,member:true,subscription_badge:'MEM',tenure_badge:'1Y',badges:['TrailBlazer42']},
             {id:`preview-y1-${run}`,platform:'youtube',user_id:'preview-y1',username:'Llama Wrangler',text:'Testing the unified chat overlay. Can you see this?',timestamp:new Date().toISOString(),verified:true,member:true,subscription_badge:'MEM',tenure_badge:'6M',badges:['Verified']},
             {id:`preview-t2-${run}`,platform:'twitch',user_id:'preview-t2',username:'PixelPioneer',text:'The colors and spacing are looking good!',timestamp:new Date().toISOString(),subscription_badge:'T3',tenure_badge:'2Y',moderator:true,badges:['moderator']},
             {id:`preview-y2-${run}`,platform:'youtube',user_id:'preview-y2',username:'CraftyViewer',text:'Transparent background is ready for OBS.',timestamp:new Date().toISOString()},
